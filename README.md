@@ -1,73 +1,51 @@
-# Three.js 3D Playground – Version 2.0
+# 3D Studio — Cloud 3D Modeling, BYOK AI & Community Model Store (v3.0)
 
-A modular, vanilla JavaScript 3D modeling editor built on **Three.js 0.160.0** and **`three-bvh-csg` 0.0.17** (`three-mesh-bvh` 0.7.8), evolving the Version 1.0 playground with stable object identity, multi-object selection, real CSG Boolean geometry operations, reliable snapshot-based Undo/Redo, and an AI/MCP-ready API foundation.
-
----
-
-## Project Structure
-
-```text
-Threejs-Task/
-├── index.html                   # UI layout and ES module import map
-├── style.css                    # Dark/Light theme styling and panel layout
-├── main.js                      # ThreeJSEditor orchestration & DOM bindings
-├── core/
-│   ├── ObjectManager.js         # UUID object registry, CRUD, and GPU resource disposal
-│   ├── SelectionManager.js      # Ordered multi-selection, non-destructive highlights, gizmo sync
-│   ├── Commands.js              # Reversible Command classes (Create, Delete, Transform, Boolean, etc.)
-│   └── HistoryManager.js        # Command-pattern Undo/Redo stack & reference-safe resource GC
-├── ui/
-│   ├── HierarchyPanel.js        # Tree hierarchy panel with grouping, rename, hide, lock, delete
-│   └── HistoryPanel.js          # Interactive History panel displaying executed and undone commands
-└── geometry/
-    └── BooleanOperations.js     # CSG Union, Subtraction, and Intersection via three-bvh-csg
-```
+A scalable, Forma-inspired web 3D modeling platform built on **Next.js (App Router)**, **Three.js 0.160.0**, **`three-bvh-csg`**, **Neon Postgres + Drizzle ORM**, and **Better Auth**.
 
 ---
 
-## How to Run
+## Core Platform Capabilities
 
-Because the application uses native ES modules (`<script type="module">`) and an import map, serve the folder over HTTP (opening via `file://` is blocked by browser CORS policies):
+### Phase 1 — Dedicated Auth, Workspaces & Encrypted BYOK Vault
+- **Authentication & Auto-Workspaces (`src/lib/auth.ts`, `/login`):** Email/Password (+ optional Google/GitHub OAuth) via Better Auth backed by Neon Postgres, automatically provisioning a personal Workspace on sign-up.
+- **Enterprise BYOK AI Vault (`src/lib/crypto/byokVault.ts`, `/settings/keys`):** Users bring their own OpenAI, Google Gemini, Anthropic, OpenRouter, or custom OpenAI-compatible API keys. Encrypted server-side with `AES-256-GCM` (`keyVersion` ready for KMS upgrade), live connection testing (`/api/keys/[id]/test`), zero browser key exposure, and token usage logging.
+- **Two-Pass Multimodal AI Assistant (`/api/ai/chat`):** Art-Director Blueprint + validated Tool Executor + Visual Self-Critique executing through `EditorAPI`.
 
-```bash
-# Option 1: Python built-in HTTP server
-python3 -m http.server 8080
+### Phase 2 — Long-Lived Projects, Hybrid Binary Persistence & Proposals
+- **Projects Hub (`/dashboard`) & Cloud Editor (`/projects/[id]`):** Work across multi-hour/multi-day sessions with 3-tier persistence:
+  1. Instant **IndexedDB** crash-recovery drafts
+  2. 3.5-second debounced cloud sync to Neon Postgres
+  3. Named immutable **Checkpoints** with auto-captured studio PNG thumbnails
+- **Hybrid Storage (`SceneSerializer.ts`, `src/lib/storage/index.ts`):** Unmodified primitives serialize as tiny parametric JSON (`0 bytes` of blob storage), while sculpted/CSG meshes export as compact binary `.glb` blobs deduplicated by `SHA-256`.
+- **Proposals & Free Read-Only Viewer Links:** Branch design options copy-on-write (`0 extra blob bytes`) and share read-only 3D Viewer links (`/projects/[id]?share=<token>`) with anyone—no account required.
 
-# Option 2: Node.js static server
-npx serve .
-```
-
-Then open `http://localhost:8080` in a modern browser (Chrome, Firefox, Edge).
-
-### Dependencies (Import Map)
-
-No `npm install` or bundler is required; dependencies are loaded via `<script type="importmap">` in `index.html`:
-- `three@0.160.0`
-- `three-mesh-bvh@0.7.8`
-- `three-bvh-csg@0.0.17`
-
-*(Requires internet access on first load to fetch modules from `unpkg.com`.)*
+### Phase 3 — Community Model Store & Multi-Format Export
+- **Public Community Store (`/store`, `/store/[slug]`):** Search, filter by category, sort (`Newest`, `Most Liked`, `Most Remixed`, `Most Downloaded`), inspect models in an interactive 3D orbit/wireframe viewer (`ModelViewer3D`), download `.glb`, Like, or **Remix in Studio** (copy-on-write into a new editable project).
+- **Publish & Insert Right Inside the Editor:** Click **Publish** in the Studio topbar to package `.glb` + studio PNG thumbnail + mesh stats + editable manifest, or open the **Store** drawer to insert community models directly into your active scene.
+- **Client-Side Multi-Format Export (`ModelExporter.ts`):** Export scenes as **GLB**, **STL** (3D printing), **OBJ**, or **JSON** with zero backend compute cost.
 
 ---
 
-## Version 2.0 Features
+## Quick Start
 
-- **Object Manager & Scene Hierarchy (`core/ObjectManager.js`, `ui/HierarchyPanel.js`)**:
-  - Every mesh and group receives a stable `crypto.randomUUID()` ID, unique default name (`Box 1`, `Sphere 1`, `Group 1`, `Union 1`, etc.), and type stored in `mesh.userData`.
-  - Tree hierarchy panel with expand/collapse (`▾` / `▸`) for groups and nested groups, double-click inline renaming (`Enter` confirms, `Escape` cancels), visibility toggles (`👁` / `🚫`), lock toggles (`🔒` / `🔓`), `+ Group` creation, drag-and-drop / `Move` reparenting preserving world transforms, and single/multi-object deletion (`🗑`, `Del`, `Delete Selected`).
-  - Locked objects stay visible, are excluded from selection and transforms, and remain usable in Boolean operations via API.
-  - Reusable CRUD helpers (`createObject`, `createGroup`, `reparentObject`, `getById`, `findByName`, `listObjects`, `moveObject`, `rotateObject`, `scaleObject`, `renameObject`, `replaceObjectGeometry`, `deleteObject`) with GPU geometry/material disposal.
-- **Multi-Object Selection (`core/SelectionManager.js`)**:
-  - Click selects a single object; **Shift + Click** adds/removes objects in order; **Ctrl+A** (or **Select All**) selects all visible objects; **Escape**, **Clear**, or clicking empty space clears selection.
-  - Non-destructive visual highlights (`THREE.BoxHelper` + subtle wireframe overlay) distinguish the primary TransformControls target (green) from secondary selections (amber) without ever modifying `mesh.material`.
-  - Selecting 2+ unlocked visible objects attaches `TransformControls` to a shared world-space pivot for synchronized Move, Rotate, and Scale (in both `World` and `Local` coordinate modes) without altering parent hierarchies.
-- **Boolean Geometry Operations (`geometry/BooleanOperations.js`)**:
-  - **Union (`mergeObjects`)**: Combines 2+ selected objects in world space into a new centered mesh with a new ID and descriptive name.
-  - **Subtract (`subtractObjects`)**: Carves subsequent selected objects (cutters) out of the first selected object (target), preserving target identity and transforms.
-  - **Intersect (`intersectObjects`)**: Keeps only the overlapping volume of 2+ selected objects; handles non-intersecting or empty intersections gracefully.
-- **Command-Pattern Undo / Redo & History Panel (`core/HistoryManager.js`, `core/Commands.js`, `ui/HistoryPanel.js`)**:
-  - Every mutating action (create, delete, move/rotate/scale single or multi-object, Union/Subtract/Intersect, rename, hide/show, lock/unlock, group creation, reparenting) executes as a reversible Command with `execute()`, `undo()`, and `redo()`.
-  - `HISTORY` panel lists recent actions (highlighting current step and dimming undone steps) and supports jumping to any step, alongside `Ctrl+Z` (Undo) and `Ctrl+Y` / `Ctrl+Shift+Z` (Redo).
-  - Reference-safe GPU resource GC retains detached geometries and materials while commands remain in history and disposes them only when truncated, evicted, or cleared.
-- **Future AI / MCP Compatibility**:
-  - `ThreeJSEditor` exposes DOM-independent programmatic methods (`createObject`, `moveObject`, `rotateObject`, `scaleObject`, `deleteObject`, `mergeObjects`, `subtractObjects`, `intersectObjects`, `getAllObjects`, etc.) returning structured `{ success, ... }` results.
+1. **Install dependencies:**
+   ```bash
+   npm install
+   ```
+
+2. **Configure environment variables:**
+   Copy `.env.example` to `.env.local` and set:
+   - `DATABASE_URL` (Neon Postgres connection string)
+   - `BETTER_AUTH_SECRET` (`openssl rand -hex 32`)
+   - `BYOK_MASTER_KEY` (`openssl rand -hex 32`)
+
+3. **Push database schema to Neon Postgres:**
+   ```bash
+   set -a && source .env.local && set +a && npm run db:push
+   ```
+
+4. **Run the development server:**
+   ```bash
+   npm run dev
+   ```
+   Open `http://localhost:3000`.
