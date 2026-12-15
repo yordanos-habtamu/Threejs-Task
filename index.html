@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>3D Studio — Blender-Style Editor</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -24,15 +24,20 @@
     </div>
 
     <div class="topbar-actions">
-      <button type="button" id="undoBtn" class="topbar-btn" disabled title="Undo (Ctrl+Z)">↶ Undo</button>
-      <button type="button" id="redoBtn" class="topbar-btn" disabled title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo</button>
+      <button type="button" id="undoBtn" class="topbar-btn" disabled title="Undo (Ctrl+Z)" aria-label="Undo">↶<span class="topbar-btn-label"> Undo</span></button>
+      <button type="button" id="redoBtn" class="topbar-btn" disabled title="Redo (Ctrl+Y / Ctrl+Shift+Z)" aria-label="Redo">↷<span class="topbar-btn-label"> Redo</span></button>
     </div>
   </div>
 
   <div class="topbar-right">
-    <button type="button" id="saveBtn" class="topbar-btn" title="Save Scene JSON">Save</button>
-    <button type="button" id="loadBtn" class="topbar-btn" title="Load Scene JSON">Load</button>
-    <button type="button" id="themeBtn" class="topbar-btn" title="Toggle Dark / Light Theme">Theme</button>
+    <div id="topbarOverflowMenu" class="topbar-overflow-menu" role="menu" aria-label="File and Appearance">
+      <button type="button" id="saveBtn" class="topbar-btn" title="Save Scene JSON">Save</button>
+      <button type="button" id="loadBtn" class="topbar-btn" title="Load Scene JSON">Load</button>
+      <button type="button" id="themeBtn" class="topbar-btn" title="Toggle Dark / Light Theme">Theme</button>
+    </div>
+    <button type="button" id="mobileMoreBtn" class="topbar-btn mobile-only-btn" aria-label="More actions" aria-expanded="false" title="More (Save, Load, Theme)">⋯</button>
+    <button type="button" id="mobileAiBtn" class="topbar-btn mobile-only-btn" aria-label="Toggle AI Assistant" aria-expanded="false" title="AI Assistant">✦ AI</button>
+    <button type="button" id="mobileInspectorBtn" class="topbar-btn mobile-only-btn" aria-label="Toggle Inspector" aria-expanded="false" title="Toggle Inspector Panel">☰<span class="mobile-inspector-label"> Panels</span></button>
     <input type="file" id="fileInput" style="display:none" accept=".json">
   </div>
 </header>
@@ -55,6 +60,12 @@
 
 <!-- Blender Shift+A Floating Add Popover -->
 <div id="addPopover" class="add-popover hidden" role="menu" aria-label="Add Menu">
+  <div class="popover-color-row">
+    <span class="popover-color-label">New Object Color</span>
+    <div class="pad-color-wrap" title="New Object Color">
+      <input type="color" id="mobileColorPicker" value="#d4d4d8" aria-label="New Object Color">
+    </div>
+  </div>
   <div class="popover-section">
     <div class="popover-title">Mesh</div>
     <button type="button" class="popover-item" data-quick-add="box">▢ Cube / Box</button>
@@ -98,6 +109,10 @@
     <button type="button" data-mode="scale" class="shelf-btn" title="Scale (S)">
       <span class="shelf-icon">⤢</span>
       <span class="shelf-text">Scale</span>
+    </button>
+    <button type="button" id="multiSelectBtn" class="shelf-btn mobile-only-flex" title="Toggle Multi-Select Mode" aria-pressed="false">
+      <span class="shelf-icon">☑</span>
+      <span class="shelf-text">Multi</span>
     </button>
   </div>
 
@@ -171,8 +186,19 @@
   </div>
 </div>
 
+<!-- Mobile Backdrop for Inspector Sheet / Drawer -->
+<div id="mobileSheetBackdrop" class="mobile-sheet-backdrop hidden" aria-hidden="true"></div>
+
 <!-- Right Docked Blender-Style Outliner & Properties Sidebar -->
 <aside id="rightSidebar">
+  <div class="mobile-sheet-header">
+    <span class="mobile-sheet-handle" aria-hidden="true"></span>
+    <span class="mobile-sheet-title">Inspector</span>
+    <div class="mobile-sheet-actions">
+      <button type="button" id="mobileSheetExpandBtn" class="btn-compact btn-ghost" aria-label="Expand Panel" title="Expand / Collapse Height">⤢</button>
+      <button type="button" id="mobileSheetCloseBtn" class="btn-compact btn-ghost" aria-label="Close Inspector" title="Close">✕</button>
+    </div>
+  </div>
   <div class="sidebar-tabs">
     <div class="segmented-group btn-group">
       <button type="button" data-right-tab="scene" class="active-mode">Outliner</button>

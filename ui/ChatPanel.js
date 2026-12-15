@@ -22,8 +22,12 @@ export class ChatPanel {
     this.rootEl = rootEl;
     this.editorAPI = editorAPI;
     this.messages = [];
+    this.attachedImages = [];
     this.pendingConfirmation = null;
     this.loading = false;
+    this.abortLoop = false;
+    this.enhancePrompt = true;
+    this.visualRefine = true;
     this.providerLabel = 'Connecting...';
     this.bridgeConnected = false;
 
@@ -38,10 +42,15 @@ export class ChatPanel {
           <span id="chatBridgeDot" class="chat-dot" title="Editor Bridge Status"></span>
           <span id="chatProviderBadge" class="chat-provider-badge">AI Assistant</span>
         </div>
-        <button type="button" id="chatClearBtn" class="btn-compact btn-ghost" title="Clear conversation">Clear</button>
+        <div class="chat-header-actions">
+          <button type="button" id="chatEnhanceToggle" class="btn-compact chat-enhance-toggle active" title="Prompt Quality Layer: expands prompts & images into grounded 3D blueprints before tool execution">Enhance: ON</button>
+          <button type="button" id="chatRefineToggle" class="btn-compact chat-enhance-toggle active" title="Visual Self-Critique: compares live 3D viewport render against your reference image and auto-refines the model">Refine: ON</button>
+          <button type="button" id="chatClearBtn" class="btn-compact btn-ghost" title="Clear conversation">Clear</button>
+        </div>
       </div>
 
       <div class="chat-quick-prompts" id="chatQuickPrompts">
+        <button type="button" class="chat-chip chat-chip-image" id="chatQuickImageBtn" title="Upload a photo, sketch, or concept art to build in 3D">📷 Build from Image</button>
         <button type="button" class="chat-chip" data-prompt="Create a cube and a sphere">Cube + Sphere</button>
         <button type="button" class="chat-chip" data-prompt="Move the sphere above the cube">Stack</button>
         <button type="button" class="chat-chip" data-prompt="Select both objects and merge them">Merge</button>
@@ -51,8 +60,12 @@ export class ChatPanel {
 
       <div id="chatMessages" class="chat-messages" aria-live="polite">
         <div class="chat-empty">
-          Ask me to create objects, transform them, run Booleans, edit materials, add lights, sculpt, or save your project.
+          Ask me to build 3D objects, edit materials, sculpt, light scenes — or <strong>drop / paste / upload an image</strong> to reconstruct it in 3D!
         </div>
+      </div>
+
+      <div id="chatDropOverlay" class="chat-drop-overlay hidden">
+        <div class="chat-drop-overlay-inner">Drop reference image(s) to build in 3D</div>
       </div>
 
       <div id="chatConfirmBox" class="chat-confirm-box hidden">
@@ -66,11 +79,22 @@ export class ChatPanel {
 
       <div id="chatLoading" class="chat-loading hidden">
         <span class="chat-spinner"></span>
-        <span>Thinking & executing...</span>
+        <span id="chatLoadingText">Enhancing & planning...</span>
+        <button type="button" id="chatStopBtn" class="btn-compact btn-ghost chat-stop-btn" title="Stop autonomous loop">Stop</button>
       </div>
 
+      <div id="chatAttachments" class="chat-attachments hidden"></div>
+
       <form id="chatForm" class="chat-input-row">
-        <textarea id="chatInput" class="chat-input" rows="2" placeholder="Describe a 3D action... (Enter to send)"></textarea>
+        <input type="file" id="chatImageInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+        <button type="button" id="chatImageBtn" class="chat-attach-btn" title="Attach reference image(s) for Image-to-3D (or paste / drag & drop)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <circle cx="8.5" cy="8.5" r="1.5"></circle>
+            <polyline points="21 15 16 10 5 21"></polyline>
+          </svg>
+        </button>
+        <textarea id="chatInput" class="chat-input" rows="2" placeholder="Describe a 3D model, or paste/drop an image..."></textarea>
         <button type="submit" id="chatSendBtn" class="chat-send-btn">Send</button>
       </form>
     `;
@@ -81,13 +105,20 @@ export class ChatPanel {
   _bindEvents() {
     const form = this.rootEl.querySelector('#chatForm');
     const input = this.rootEl.querySelector('#chatInput');
+    const imageInput = this.rootEl.querySelector('#chatImageInput');
+    const imageBtn = this.rootEl.querySelector('#chatImageBtn');
+    const quickImageBtn = this.rootEl.querySelector('#chatQuickImageBtn');
+    const dropOverlay = this.rootEl.querySelector('#chatDropOverlay');
 
     form.onsubmit = e => {
       e.preventDefault();
       const text = input.value.trim();
-      if (!text || this.loading) return;
+      if ((!text && this.attachedImages.length === 0) || this.loading) return;
+      const imagesToSend = [...this.attachedImages];
       input.value = '';
-      this.sendMessage(text);
+      this.attachedImages = [];
+      this._renderAttachments();
+      this.sendMessage(text, imagesToSend);
     };
 
     input.addEventListener('keydown', e => {
@@ -97,7 +128,96 @@ export class ChatPanel {
       }
     });
 
+    // Clipboard paste support for screenshots / copied images
+    input.addEventListener('paste', e => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imageFiles = [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) imageFiles.push(file);
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        this._addImageFiles(imageFiles);
+      }
+    });
+
+    const openPicker = () => {
+      if (this.loading || !imageInput) return;
+      imageInput.value = '';
+      imageInput.click();
+    };
+    if (imageBtn) imageBtn.onclick = openPicker;
+    if (quickImageBtn) quickImageBtn.onclick = openPicker;
+
+    if (imageInput) {
+      imageInput.onchange = () => {
+        if (imageInput.files && imageInput.files.length > 0) {
+          this._addImageFiles(Array.from(imageInput.files));
+        }
+      };
+    }
+
+    // Drag & Drop image support over the entire chat panel
+    let dragDepth = 0;
+    const hasFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+    this.rootEl.addEventListener('dragenter', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      dropOverlay?.classList.remove('hidden');
+    });
+    this.rootEl.addEventListener('dragover', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    this.rootEl.addEventListener('dragleave', e => {
+      if (!hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay?.classList.add('hidden');
+    });
+    this.rootEl.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      dropOverlay?.classList.add('hidden');
+      const files = Array.from(e.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
+      if (files.length > 0) {
+        this._addImageFiles(files);
+      }
+    });
+
     this.rootEl.querySelector('#chatClearBtn').onclick = () => this.clearConversation();
+
+    const stopBtn = this.rootEl.querySelector('#chatStopBtn');
+    if (stopBtn) {
+      stopBtn.onclick = () => {
+        this.abortLoop = true;
+        this._setLoading(true, 'Stopping after current step...');
+      };
+    }
+
+    const enhanceBtn = this.rootEl.querySelector('#chatEnhanceToggle');
+    if (enhanceBtn) {
+      enhanceBtn.onclick = () => {
+        this.enhancePrompt = !this.enhancePrompt;
+        enhanceBtn.classList.toggle('active', this.enhancePrompt);
+        enhanceBtn.textContent = this.enhancePrompt ? 'Enhance: ON' : 'Enhance: OFF';
+      };
+    }
+
+    const refineBtn = this.rootEl.querySelector('#chatRefineToggle');
+    if (refineBtn) {
+      refineBtn.onclick = () => {
+        this.visualRefine = !this.visualRefine;
+        refineBtn.classList.toggle('active', this.visualRefine);
+        refineBtn.textContent = this.visualRefine ? 'Refine: ON' : 'Refine: OFF';
+      };
+    }
 
     this.rootEl.querySelectorAll('[data-prompt]').forEach(btn => {
       btn.onclick = () => {
@@ -108,6 +228,96 @@ export class ChatPanel {
 
     this.rootEl.querySelector('#chatConfirmYes').onclick = () => this.confirmPendingAction();
     this.rootEl.querySelector('#chatConfirmNo').onclick = () => this.cancelPendingAction();
+  }
+
+  async _addImageFiles(files) {
+    const MAX_IMAGES = 3;
+    for (const file of files) {
+      if (this.attachedImages.length >= MAX_IMAGES) break;
+      try {
+        const processed = await this._processImageFile(file);
+        if (processed) {
+          this.attachedImages.push(processed);
+        }
+      } catch {
+        // Ignore unreadable files
+      }
+    }
+    this._renderAttachments();
+    this.rootEl.querySelector('#chatInput')?.focus();
+  }
+
+  _processImageFile(file, maxSize = 1024) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image data.'));
+        img.onload = () => {
+          const w = img.naturalWidth || img.width || 512;
+          const h = img.naturalHeight || img.height || 512;
+          const scale = Math.min(1, maxSize / Math.max(w, h));
+          const outW = Math.max(32, Math.round(w * scale));
+          const outH = Math.max(32, Math.round(h * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext('2d');
+          const isPng = file.type === 'image/png';
+          if (!isPng) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, outW, outH);
+          }
+          ctx.drawImage(img, 0, 0, outW, outH);
+
+          const outMime = isPng ? 'image/png' : 'image/jpeg';
+          const dataUrl = isPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86);
+          const base64 = dataUrl.split(',')[1] || '';
+          resolve({
+            dataUrl,
+            mimeType: outMime,
+            base64,
+            name: file.name || `reference_${this.attachedImages.length + 1}.${isPng ? 'png' : 'jpg'}`
+          });
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  _renderAttachments() {
+    const container = this.rootEl.querySelector('#chatAttachments');
+    if (!container) return;
+    if (this.attachedImages.length === 0) {
+      container.classList.add('hidden');
+      container.innerHTML = '';
+      return;
+    }
+    container.classList.remove('hidden');
+    container.innerHTML = this.attachedImages
+      .map(
+        (img, idx) => `
+          <div class="chat-attachment-thumb" title="${escapeHtml(img.name)}">
+            <img src="${img.dataUrl}" alt="${escapeHtml(img.name)}" />
+            <span class="chat-attachment-tag">Ref ${idx + 1}</span>
+            <button type="button" class="chat-attachment-remove" data-remove-idx="${idx}" title="Remove image">&times;</button>
+          </div>
+        `
+      )
+      .join('');
+
+    container.querySelectorAll('[data-remove-idx]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.removeIdx);
+        if (Number.isInteger(idx)) {
+          this.attachedImages.splice(idx, 1);
+          this._renderAttachments();
+        }
+      };
+    });
   }
 
   async _fetchHealth() {
@@ -152,126 +362,392 @@ export class ChatPanel {
 
   clearConversation() {
     this.messages = [];
+    this.attachedImages = [];
     this.pendingConfirmation = null;
+    this._renderAttachments();
     this._renderConfirmBox();
     this._renderMessages();
   }
 
-  _setLoading(isLoading) {
+  _setLoading(isLoading, statusText = null) {
     this.loading = isLoading;
     const loadingEl = this.rootEl.querySelector('#chatLoading');
+    const loadingTextEl = this.rootEl.querySelector('#chatLoadingText');
     const sendBtn = this.rootEl.querySelector('#chatSendBtn');
     const input = this.rootEl.querySelector('#chatInput');
+    const imgBtn = this.rootEl.querySelector('#chatImageBtn');
+    if (loadingTextEl) {
+      loadingTextEl.textContent =
+        statusText ||
+        (this.enhancePrompt ? 'Enhancing & planning...' : 'Thinking & executing...');
+    }
     if (loadingEl) loadingEl.classList.toggle('hidden', !isLoading);
     if (sendBtn) sendBtn.disabled = isLoading;
     if (input) input.disabled = isLoading;
+    if (imgBtn) imgBtn.disabled = isLoading;
   }
 
   /**
-   * Sends a natural language prompt to the AI backend, executes validated tool
-   * calls via EditorAPI, and records the structured outcome in the chat log.
+   * Sends a natural language prompt (and optional reference image(s)) to the AI backend,
+   * executes validated tool calls via EditorAPI, loops autonomously across multi-step
+   * phases or recoverable execution errors, and optionally runs a Vision Self-Critique
+   * pass comparing the live 3D viewport render against the reference image(s).
    * @param {string} text
+   * @param {Array<{ dataUrl: string, mimeType: string, base64: string, name: string }>} [images]
    * @returns {Promise<object>}
    */
-  async sendMessage(text) {
-    const userText = String(text || '').trim();
-    if (!userText) return { success: false, error: 'Empty message.' };
+  async sendMessage(text, images = []) {
+    const attached = Array.isArray(images) ? images : [];
+    const rawText = String(text || '').trim();
+    if (!rawText && attached.length === 0) {
+      return { success: false, error: 'Empty message.' };
+    }
+    const userText =
+      rawText ||
+      (attached.length > 1
+        ? `Build this subject in 3D from the ${attached.length} reference images.`
+        : 'Build this image in 3D.');
+
+    const MAX_AGENT_TURNS = 6;
+    const MAX_ERROR_RETRIES = 2;
 
     this.pendingConfirmation = null;
+    this.abortLoop = false;
     this._renderConfirmBox();
 
-    this.messages.push({ role: 'user', content: userText });
+    this.messages.push({
+      role: 'user',
+      content: userText,
+      images: attached.map(img => ({ dataUrl: img.dataUrl, name: img.name }))
+    });
     this._renderMessages();
     this._setLoading(true);
 
+    const historyForServer = this.messages.slice(-10).map(m => ({
+      role: m.role,
+      content: m.content
+    }));
+
+    const payloadImages = attached.map(img => ({
+      mimeType: img.mimeType,
+      base64: img.base64,
+      name: img.name
+    }));
+
+    const allActions = [];
+    let activeBlueprint = null;
+    let isVisionBuild = attached.length > 0;
+    let wasRepaired = false;
+    let visualCritique = null;
+    let lastPlan = null;
+    let lastExecution = null;
+    let lastReply = '';
+    let continuation = null;
+    let errorRetries = 0;
+
     try {
-      const sceneSummary = this.editorAPI.getSceneSummary().data;
-      const historyForServer = this.messages.slice(-10).map(m => ({
-        role: m.role,
-        content: m.content
-      }));
+      for (let turn = 1; turn <= MAX_AGENT_TURNS; turn++) {
+        if (this.abortLoop) break;
 
-      const resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: userText,
-          sceneSummary,
-          history: historyForServer
-        })
-      });
-
-      if (!resp.ok) {
-        const errData = await resp.json().catch(() => ({}));
-        throw new Error(errData.error || `Backend returned HTTP ${resp.status}`);
-      }
-
-      const plan = await resp.json();
-      if (plan.provider) {
-        this.providerLabel =
-          plan.provider === 'local'
-            ? 'Local Planner'
-            : `${plan.provider.toUpperCase()} · ${plan.model}`;
-        this._updateHeader();
-      }
-
-      const toolCalls = Array.isArray(plan.toolCalls) ? plan.toolCalls : [];
-
-      if (toolCalls.length === 0) {
-        const assistantMsg = {
-          role: 'assistant',
-          content: plan.reply || 'Could you clarify what you would like me to do?',
-          actions: [],
-          isError: Boolean(plan.validationErrors?.length)
-        };
-        if (plan.validationErrors?.length) {
-          assistantMsg.content += ` (${plan.validationErrors.join('; ')})`;
+        if (turn === 1) {
+          this._setLoading(
+            true,
+            isVisionBuild
+              ? 'Analyzing image & drafting 3D blueprint...'
+              : this.enhancePrompt
+                ? 'Enhancing & planning...'
+                : 'Thinking & executing...'
+          );
+        } else if (continuation?.lastError) {
+          this._setLoading(true, `Auto-fixing step (pass ${turn}/${MAX_AGENT_TURNS})...`);
+        } else {
+          this._setLoading(true, `Continuing 3D build (pass ${turn}/${MAX_AGENT_TURNS})...`);
         }
-        this.messages.push(assistantMsg);
-        this._renderMessages();
-        return { success: true, plan, execution: null };
-      }
 
-      const execution = await this.editorAPI.executePlan(toolCalls, {
-        confirmed: false,
-        rollbackOnError: true
-      });
+        const sceneSummary = this.editorAPI.getSceneSummary().data;
 
-      if (execution.requiresConfirmation) {
-        this.pendingConfirmation = {
-          prompt: execution.confirmationPrompt,
-          steps: execution.pendingSteps
-        };
-        this._renderConfirmBox();
-        this.messages.push({
-          role: 'assistant',
-          content: `Confirmation required: ${execution.confirmationPrompt}`,
-          actions: execution.results
+        const resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: userText,
+            sceneSummary,
+            history: historyForServer,
+            enhancePrompt: this.enhancePrompt,
+            continuation,
+            images: payloadImages
+          })
         });
-        this._renderMessages();
-        return { success: false, requiresConfirmation: true, plan, execution };
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          throw new Error(errData.error || `Backend returned HTTP ${resp.status}`);
+        }
+
+        const plan = await resp.json();
+        lastPlan = plan;
+        if (plan.reply) lastReply = plan.reply;
+        if (plan.enhancement?.blueprint && !activeBlueprint) {
+          activeBlueprint = plan.enhancement.blueprint;
+        }
+        if (plan.enhancement?.repaired) {
+          wasRepaired = true;
+        }
+
+        if (plan.provider) {
+          this.providerLabel =
+            plan.provider === 'local'
+              ? 'Local Planner'
+              : `${plan.provider.toUpperCase()} · ${plan.model}`;
+          this._updateHeader();
+        }
+
+        const toolCalls = Array.isArray(plan.toolCalls) ? plan.toolCalls : [];
+
+        if (toolCalls.length === 0) {
+          // If the model paused on pass 1 asking "shall I proceed?" without emitting tools, auto-continue once
+          if (plan.needsContinuation && turn < MAX_AGENT_TURNS && !this.abortLoop) {
+            continuation = {
+              turn: turn + 1,
+              originalMessage: userText,
+              blueprint: activeBlueprint,
+              previousResults: allActions.map(a => ({
+                tool: a.tool,
+                success: a.success,
+                message: a.message,
+                error: a.error
+              })),
+              lastError: null
+            };
+            continue;
+          }
+
+          if (allActions.length === 0) {
+            const assistantMsg = {
+              role: 'assistant',
+              content: lastReply || 'Could you clarify what you would like me to do?',
+              actions: [],
+              enhancement: activeBlueprint
+                ? { blueprint: activeBlueprint, repaired: wasRepaired }
+                : plan.enhancement || null,
+              isError: Boolean(plan.validationErrors?.length)
+            };
+            if (plan.validationErrors?.length) {
+              assistantMsg.content += ` (${plan.validationErrors.join('; ')})`;
+            }
+            this.messages.push(assistantMsg);
+            this._renderMessages();
+            return { success: true, plan, execution: null };
+          }
+          break;
+        }
+
+        const execution = await this.editorAPI.executePlan(toolCalls, {
+          confirmed: false,
+          rollbackOnError: true
+        });
+        lastExecution = execution;
+
+        if (execution.requiresConfirmation) {
+          this.pendingConfirmation = {
+            prompt: execution.confirmationPrompt,
+            steps: execution.pendingSteps
+          };
+          this._renderConfirmBox();
+          this.messages.push({
+            role: 'assistant',
+            content: `Confirmation required: ${execution.confirmationPrompt}`,
+            actions: [...allActions, ...execution.results],
+            enhancement: activeBlueprint
+              ? { blueprint: activeBlueprint, repaired: wasRepaired }
+              : plan.enhancement || null
+          });
+          this._renderMessages();
+          return { success: false, requiresConfirmation: true, plan, execution };
+        }
+
+        if (!execution.success) {
+          errorRetries += 1;
+          const canRecover =
+            !this.abortLoop &&
+            plan.provider !== 'local' &&
+            errorRetries <= MAX_ERROR_RETRIES &&
+            turn < MAX_AGENT_TURNS;
+
+          if (canRecover) {
+            wasRepaired = true;
+            continuation = {
+              turn: turn + 1,
+              originalMessage: userText,
+              blueprint: activeBlueprint,
+              previousResults: [...allActions, ...execution.results].map(a => ({
+                tool: a.tool,
+                success: a.success,
+                message: a.message,
+                error: a.error
+              })),
+              lastError: {
+                failedStep: execution.failedStep,
+                error: execution.error,
+                rolledBack: execution.rolledBack
+              }
+            };
+            continue;
+          }
+
+          const summaryText = this._formatExecutionSummary(lastReply, execution);
+          this.messages.push({
+            role: 'assistant',
+            content: summaryText,
+            actions: [...allActions, ...execution.results],
+            enhancement: activeBlueprint
+              ? { blueprint: activeBlueprint, repaired: wasRepaired }
+              : plan.enhancement || null,
+            isError: true
+          });
+          this._renderMessages();
+          return { success: false, plan, execution };
+        }
+
+        // Batch succeeded
+        allActions.push(...execution.results);
+
+        if (plan.needsContinuation && turn < MAX_AGENT_TURNS && !this.abortLoop) {
+          continuation = {
+            turn: turn + 1,
+            originalMessage: userText,
+            blueprint: activeBlueprint,
+            previousResults: allActions.map(a => ({
+              tool: a.tool,
+              success: a.success,
+              message: a.message,
+              error: a.error
+            })),
+            lastError: null
+          };
+          continue;
+        }
+
+        break;
       }
 
-      const summaryText = this._formatExecutionSummary(plan.reply, execution);
+      // Vision-Guided Self-Critique & Refinement Pass (for Image-to-3D builds)
+      if (
+        isVisionBuild &&
+        this.visualRefine &&
+        !this.abortLoop &&
+        allActions.length > 0 &&
+        lastPlan?.provider !== 'local' &&
+        typeof this.editorAPI.captureViewportSnapshot === 'function'
+      ) {
+        this._setLoading(true, 'Visual critique: comparing 3D build vs reference image...');
+        const snapshot = this.editorAPI.captureViewportSnapshot({
+          maxSize: 768,
+          quality: 0.82,
+          frameScene: true
+        });
+
+        if (snapshot?.base64) {
+          try {
+            const sceneSummary = this.editorAPI.getSceneSummary().data;
+            const critiqueResp = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: userText,
+                sceneSummary,
+                history: historyForServer,
+                enhancePrompt: this.enhancePrompt,
+                images: [
+                  ...payloadImages,
+                  {
+                    mimeType: snapshot.mimeType,
+                    base64: snapshot.base64,
+                    name: snapshot.name
+                  }
+                ],
+                critique: {
+                  originalMessage: userText,
+                  blueprint: activeBlueprint,
+                  critiquePass: 1,
+                  referenceImageCount: payloadImages.length
+                }
+              })
+            });
+
+            if (critiqueResp.ok) {
+              const critiquePlan = await critiqueResp.json();
+              const refineCalls = Array.isArray(critiquePlan.toolCalls) ? critiquePlan.toolCalls : [];
+              let refinedCount = 0;
+
+              if (refineCalls.length > 0 && !this.abortLoop) {
+                this._setLoading(true, `Applying ${refineCalls.length} visual refinement(s)...`);
+                const refineExec = await this.editorAPI.executePlan(refineCalls, {
+                  confirmed: false,
+                  rollbackOnError: true
+                });
+                if (refineExec.success) {
+                  allActions.push(...refineExec.results);
+                  refinedCount = refineExec.results.length;
+                  // Re-frame camera cleanly after refinements
+                  this.editorAPI.captureViewportSnapshot({
+                    maxSize: 512,
+                    quality: 0.75,
+                    frameScene: true
+                  });
+                }
+              }
+
+              visualCritique = {
+                snapshotDataUrl: snapshot.dataUrl,
+                refinedCount,
+                summary: critiquePlan.reply || ''
+              };
+              if (critiquePlan.reply) {
+                lastReply = critiquePlan.reply;
+              }
+            }
+          } catch {
+            // Never fail the completed build if the optional critique pass errors
+          }
+        }
+      }
+
+      const finalExec = {
+        success: true,
+        results: allActions
+      };
+      const baseText = this.abortLoop
+        ? `${this._formatExecutionSummary(lastReply, finalExec)} (Stopped by user.)`
+        : this._formatExecutionSummary(lastReply, finalExec);
+
       this.messages.push({
         role: 'assistant',
-        content: summaryText,
-        actions: execution.results,
-        isError: !execution.success
+        content: baseText,
+        actions: allActions,
+        enhancement: activeBlueprint
+          ? { blueprint: activeBlueprint, repaired: wasRepaired, isVision: isVisionBuild }
+          : lastPlan?.enhancement || null,
+        visualCritique,
+        isError: false
       });
       this._renderMessages();
-      return { success: execution.success, plan, execution };
+      return { success: true, plan: lastPlan, execution: lastExecution };
     } catch (err) {
       const errMsg = err.message || 'Failed to communicate with AI backend.';
       this.messages.push({
         role: 'assistant',
         content: `Error: ${errMsg}`,
-        actions: [],
+        actions: allActions,
+        enhancement: activeBlueprint
+          ? { blueprint: activeBlueprint, repaired: wasRepaired }
+          : null,
         isError: true
       });
       this._renderMessages();
       return { success: false, error: errMsg };
     } finally {
+      this.abortLoop = false;
       this._setLoading(false);
     }
   }
@@ -357,7 +833,7 @@ export class ChatPanel {
     if (this.messages.length === 0) {
       listEl.innerHTML = `
         <div class="chat-empty">
-          Ask me to create objects, transform them, run Booleans, edit materials, add lights, sculpt, or save your project.
+          Ask me to build 3D objects, edit materials, sculpt, light scenes — or <strong>drop / paste / upload an image</strong> to reconstruct it in 3D!
         </div>`;
       return;
     }
@@ -366,6 +842,17 @@ export class ChatPanel {
       .map(msg => {
         const roleClass = msg.role === 'user' ? 'chat-msg-user' : 'chat-msg-assistant';
         const errClass = msg.isError ? ' chat-msg-error' : '';
+
+        const userImagesHtml =
+          Array.isArray(msg.images) && msg.images.length > 0
+            ? `<div class="chat-msg-images">${msg.images
+                .map(
+                  img =>
+                    `<img class="chat-msg-thumb" src="${img.dataUrl}" alt="${escapeHtml(img.name || 'Reference image')}" title="${escapeHtml(img.name || 'Reference image')}" />`
+                )
+                .join('')}</div>`
+            : '';
+
         const actionsHtml =
           Array.isArray(msg.actions) && msg.actions.length > 0
             ? `<div class="chat-action-list">${msg.actions
@@ -376,8 +863,41 @@ export class ChatPanel {
                 .join('')}</div>`
             : '';
 
+        const bpLabel = msg.enhancement?.isVision ? 'Vision 3D Blueprint' : 'Enhanced 3D Blueprint';
+        const blueprintHtml = msg.enhancement?.blueprint
+          ? `<details class="chat-blueprint">
+              <summary class="chat-blueprint-summary">${bpLabel}${msg.enhancement.repaired ? ' · Auto-Repaired' : ''}</summary>
+              <pre class="chat-blueprint-body">${escapeHtml(msg.enhancement.blueprint)}</pre>
+            </details>`
+          : '';
+
+        const critiqueHtml = msg.visualCritique
+          ? `<details class="chat-blueprint chat-critique">
+              <summary class="chat-blueprint-summary">Visual Self-Critique · ${
+                msg.visualCritique.refinedCount > 0
+                  ? `${msg.visualCritique.refinedCount} refinement(s) applied`
+                  : 'Verified match'
+              }</summary>
+              <div class="chat-critique-body">
+                ${
+                  msg.visualCritique.snapshotDataUrl
+                    ? `<img class="chat-critique-img" src="${msg.visualCritique.snapshotDataUrl}" alt="Viewport render before refinement" />`
+                    : ''
+                }
+                ${
+                  msg.visualCritique.summary
+                    ? `<div class="chat-critique-note">${escapeHtml(msg.visualCritique.summary)}</div>`
+                    : ''
+                }
+              </div>
+            </details>`
+          : '';
+
         return `
           <div class="chat-msg ${roleClass}${errClass}">
+            ${userImagesHtml}
+            ${blueprintHtml}
+            ${critiqueHtml}
             <div class="chat-msg-body">${escapeHtml(msg.content)}</div>
             ${actionsHtml}
           </div>

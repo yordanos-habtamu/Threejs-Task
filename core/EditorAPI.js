@@ -111,8 +111,21 @@ export class EditorAPI {
     const trimmed = idOrRef.trim();
     if (lm.getById(trimmed)) return trimmed;
 
-    const lower = trimmed.toLowerCase();
     const lights = lm.listLights();
+    if (trimmed === '$last') {
+      return lights.length > 0 ? lights[lights.length - 1].id : null;
+    }
+
+    // Fallback if a lighting preset earlier in the same plan replaced this UUID
+    const staleMeta = this._replacedLightMap?.get(trimmed);
+    if (staleMeta) {
+      const byExactName = lights.find(l => l.name.toLowerCase() === staleMeta.name.toLowerCase());
+      if (byExactName) return byExactName.id;
+      const bySameType = lights.find(l => l.type.toLowerCase() === staleMeta.type.toLowerCase());
+      if (bySameType) return bySameType.id;
+    }
+
+    const lower = trimmed.toLowerCase();
     const exact = lights.find(l => l.name.toLowerCase() === lower);
     if (exact) return exact.id;
 
@@ -849,6 +862,12 @@ export class EditorAPI {
 
     const actions = [];
     if (args.preset) {
+      // Snapshot current light IDs before preset replaces them so same-batch update_light calls can remap safely
+      if (this._replacedLightMap) {
+        for (const l of this._editor.lightingManager.listLights()) {
+          this._replacedLightMap.set(l.id, { type: l.type, name: l.name });
+        }
+      }
       const res = this._editor.applyLightingPreset(args.preset);
       if (!res.success) return { success: false, code: 'ENV_FAILED', error: res.error };
       actions.push(`preset "${args.preset}"`);
@@ -1290,43 +1309,119 @@ export class EditorAPI {
 
     const startHistoryIndex = this._editor.historyManager.getInfo().index;
     const results = [];
+    this._replacedLightMap = new Map();
 
-    for (let i = 0; i < steps.length; i++) {
-      const step = steps[i];
-      const res = await this.executeTool(step.name, step.args || {}, { confirmed });
-      results.push({ tool: step.name, args: step.args || {}, ...res });
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        const res = await this.executeTool(step.name, step.args || {}, { confirmed });
+        results.push({ tool: step.name, args: step.args || {}, ...res });
 
-      if (res.requiresConfirmation) {
-        return {
-          success: false,
-          requiresConfirmation: true,
-          confirmationPrompt: res.confirmationPrompt,
-          pendingSteps: steps.slice(i),
-          results,
-          rolledBack: false
-        };
+        if (res.requiresConfirmation) {
+          return {
+            success: false,
+            requiresConfirmation: true,
+            confirmationPrompt: res.confirmationPrompt,
+            pendingSteps: steps.slice(i),
+            results,
+            rolledBack: false
+          };
+        }
+
+        if (!res.success) {
+          let rolledBack = false;
+          if (rollbackOnError && i > 0) {
+            const currentIndex = this._editor.historyManager.getInfo().index;
+            if (currentIndex > startHistoryIndex) {
+              this._editor.historyManager.jumpTo(startHistoryIndex);
+              this._editor._syncUI();
+              rolledBack = true;
+            }
+          }
+          return {
+            success: false,
+            error: res.error,
+            failedStep: step.name,
+            results,
+            rolledBack
+          };
+        }
       }
 
-      if (!res.success) {
-        let rolledBack = false;
-        if (rollbackOnError && i > 0) {
-          const currentIndex = this._editor.historyManager.getInfo().index;
-          if (currentIndex > startHistoryIndex) {
-            this._editor.historyManager.jumpTo(startHistoryIndex);
-            this._editor._syncUI();
-            rolledBack = true;
-          }
+      return { success: true, results, rolledBack: false };
+    } finally {
+      this._replacedLightMap = null;
+    }
+  }
+
+  /**
+   * Captures a compressed JPEG snapshot of the live 3D viewport for
+   * Vision-Guided Self-Critique (Image-to-3D refinement).
+   * Optionally frames all scene objects from a clean 3/4 hero angle.
+   *
+   * @param {{ maxSize?: number, quality?: number, frameScene?: boolean }} [options]
+   * @returns {{ dataUrl: string, mimeType: string, base64: string } | null}
+   */
+  captureViewportSnapshot({ maxSize = 768, quality = 0.82, frameScene = true } = {}) {
+    const editor = this._editor;
+    if (!editor?.renderer || !editor?.scene || !editor?.camera) return null;
+
+    if (frameScene && editor.objects && editor.objects.children.length > 0) {
+      editor.objects.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(editor.objects);
+      if (!box.isEmpty()) {
+        const center = new THREE.Vector3();
+        const sphere = new THREE.Sphere();
+        box.getCenter(center);
+        box.getBoundingSphere(sphere);
+        const radius = Math.max(sphere.radius, 0.8);
+        const fovRad = THREE.MathUtils.degToRad(editor.camera.fov || 60);
+        const dist = (radius / Math.sin(fovRad / 2)) * 1.15;
+
+        // Clean 3/4 front-right hero angle (+Z front, +X right, +Y slightly above)
+        const dir = new THREE.Vector3(0.55, 0.36, 0.75).normalize();
+        editor.camera.position.copy(center).addScaledVector(dir, dist);
+        editor.camera.lookAt(center);
+        if (editor.orbit) {
+          editor.orbit.target.copy(center);
+          editor.orbit.update();
         }
-        return {
-          success: false,
-          error: res.error,
-          failedStep: step.name,
-          results,
-          rolledBack
-        };
       }
     }
 
-    return { success: true, results, rolledBack: false };
+    const gizmo = editor.gizmo;
+    const prevGizmoVis = gizmo ? gizmo.visible : false;
+    if (gizmo) gizmo.visible = false;
+
+    try {
+      editor.renderer.render(editor.scene, editor.camera);
+      const srcCanvas = editor.renderer.domElement;
+      const srcW = srcCanvas.width || srcCanvas.clientWidth || 512;
+      const srcH = srcCanvas.height || srcCanvas.clientHeight || 512;
+      const scale = Math.min(1, maxSize / Math.max(srcW, srcH));
+      const outW = Math.max(64, Math.round(srcW * scale));
+      const outH = Math.max(64, Math.round(srcH * scale));
+
+      const offscreen = document.createElement('canvas');
+      offscreen.width = outW;
+      offscreen.height = outH;
+      const ctx = offscreen.getContext('2d');
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(srcCanvas, 0, 0, outW, outH);
+
+      const dataUrl = offscreen.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.split(',')[1] || '';
+      return {
+        dataUrl,
+        mimeType: 'image/jpeg',
+        base64,
+        name: 'viewport_render.jpg'
+      };
+    } catch {
+      return null;
+    } finally {
+      if (gizmo) gizmo.visible = prevGizmoVis;
+    }
   }
 }

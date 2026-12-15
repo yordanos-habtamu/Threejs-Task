@@ -1,4 +1,18 @@
 import { TOOL_DEFINITIONS, validateToolArgs } from '../shared/toolSchemas.js';
+import {
+  ART_DIRECTOR_SYSTEM_PROMPT,
+  VISION_ART_DIRECTOR_SYSTEM_PROMPT,
+  EXECUTOR_SYSTEM_PROMPT,
+  classifyPromptIntent,
+  buildArtDirectorPrompt,
+  buildVisionArtDirectorPrompt,
+  buildExecutorUserMessage,
+  buildValidationRepairMessage,
+  buildContinuationMessage,
+  buildVisualCritiqueMessage,
+  detectNeedsContinuation,
+  stripControlTags
+} from './promptEnhancer.mjs';
 
 const COLOR_MAP = {
   red: '#ef4444',
@@ -33,14 +47,6 @@ const MATERIAL_PRESETS = [
 ];
 
 const LIGHTING_PRESETS = ['studio', 'daylight', 'sunset', 'night', 'softbox', 'dramatic'];
-
-const SYSTEM_PROMPT = `You are an expert 3D modeling assistant controlling a Three.js 3D Editor exclusively through structured tool calls.
-Rules:
-1. Never output raw Three.js code or claim to have modified the scene without emitting the corresponding tool call(s).
-2. Always inspect the provided scene summary to use exact object IDs, names, positions, and bounds.
-3. For multi-step instructions, emit tool calls in the exact dependency order (e.g., create -> position -> select -> boolean_union -> apply_material).
-4. If the user's request is ambiguous (e.g., refers to "it" when nothing is selected or multiple objects match), do NOT guess; ask a concise clarifying question with zero tool calls.
-5. Never attempt arbitrary code execution.`;
 
 /**
  * Detects the active LLM provider from environment variables.
@@ -101,7 +107,217 @@ function filterAndValidateToolCalls(rawCalls) {
 // Cloud LLM Providers (OpenAI, Gemini, Anthropic)
 // ===========================================================================
 
-async function callOpenAI(info, message, sceneSummary, history) {
+function normalizeHistory(history, currentMessage) {
+  const list = Array.isArray(history) ? history.slice(-8) : [];
+  // Avoid duplicating the current user message if the client already pushed it to history
+  if (
+    list.length > 0 &&
+    list[list.length - 1].role === 'user' &&
+    String(list[list.length - 1].content || '').trim() === String(currentMessage || '').trim()
+  ) {
+    list.pop();
+  }
+  return list;
+}
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+/**
+ * Validates and normalizes incoming base64/dataUrl image payloads for multimodal LLMs.
+ * @param {Array<{ dataUrl?: string, base64?: string, mimeType?: string, name?: string }>} rawImages
+ * @returns {Array<{ mimeType: string, base64: string, name: string }>}
+ */
+function normalizeImages(rawImages) {
+  if (!Array.isArray(rawImages) || rawImages.length === 0) return [];
+  const out = [];
+
+  for (const item of rawImages.slice(0, 5)) {
+    if (!item || typeof item !== 'object') continue;
+    let mimeType = typeof item.mimeType === 'string' ? item.mimeType.trim().toLowerCase() : '';
+    let base64 = typeof item.base64 === 'string' ? item.base64.trim() : '';
+
+    if (typeof item.dataUrl === 'string' && item.dataUrl.startsWith('data:')) {
+      const match = item.dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (match) {
+        mimeType = match[1].trim().toLowerCase();
+        base64 = match[2].trim();
+      }
+    } else if (base64.startsWith('data:')) {
+      const match = base64.match(/^data:([^;]+);base64,(.+)$/s);
+      if (match) {
+        mimeType = match[1].trim().toLowerCase();
+        base64 = match[2].trim();
+      }
+    }
+
+    if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) continue;
+    if (!base64 || base64.length < 32) continue;
+
+    out.push({
+      mimeType,
+      base64,
+      name: typeof item.name === 'string' ? item.name.slice(0, 80) : `image_${out.length + 1}`
+    });
+  }
+
+  return out;
+}
+
+function buildOpenAIUserContent(text, images = []) {
+  if (!images || images.length === 0) return text;
+  return [
+    { type: 'text', text },
+    ...images.map(img => ({
+      type: 'image_url',
+      image_url: {
+        url: `data:${img.mimeType};base64,${img.base64}`,
+        detail: 'high'
+      }
+    }))
+  ];
+}
+
+function buildGeminiUserParts(text, images = []) {
+  const parts = [{ text }];
+  for (const img of images || []) {
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.base64
+      }
+    });
+  }
+  return parts;
+}
+
+function buildAnthropicUserContent(text, images = []) {
+  if (!images || images.length === 0) return text;
+  return [
+    ...images.map(img => ({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: img.mimeType,
+        data: img.base64
+      }
+    })),
+    { type: 'text', text }
+  ];
+}
+
+/**
+ * Text/multimodal completion using the exact same configured model (no tools attached).
+ * Used by Pass 1 (3D Art-Director / Vision Blueprint enhancer).
+ */
+async function callTextCompletion(info, systemPrompt, userPrompt, history = [], images = []) {
+  if (info.provider === 'openai') {
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...history.map(m => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.content || '')
+      })),
+      { role: 'user', content: buildOpenAIUserContent(userPrompt, images) }
+    ];
+
+    const resp = await fetch(`${info.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: info.model,
+        messages,
+        temperature: 0.35
+      })
+    });
+
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`OpenAI API error (${resp.status}): ${txt.slice(0, 240)}`);
+    }
+
+    const data = await resp.json();
+    return String(data.choices?.[0]?.message?.content || '').trim();
+  }
+
+  if (info.provider === 'gemini') {
+    const contents = [
+      ...history.map(m => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m.content || '') }]
+      })),
+      { role: 'user', parts: buildGeminiUserParts(userPrompt, images) }
+    ];
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(info.model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: { temperature: 0.35 }
+      })
+    });
+
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`Gemini API error (${resp.status}): ${txt.slice(0, 240)}`);
+    }
+
+    const data = await resp.json();
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    return parts
+      .filter(p => p.text)
+      .map(p => p.text)
+      .join('\n')
+      .trim();
+  }
+
+  if (info.provider === 'anthropic') {
+    const messages = [
+      ...history.map(m => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.content || '')
+      })),
+      { role: 'user', content: buildAnthropicUserContent(userPrompt, images) }
+    ];
+
+    const resp = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': process.env.ANTHROPIC_API_KEY,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify({
+        model: info.model,
+        max_tokens: images.length > 0 ? 2400 : 1400,
+        system: systemPrompt,
+        messages
+      })
+    });
+
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`Anthropic API error (${resp.status}): ${txt.slice(0, 240)}`);
+    }
+
+    const data = await resp.json();
+    return (data.content || [])
+      .filter(b => b.type === 'text')
+      .map(b => b.text)
+      .join('\n')
+      .trim();
+  }
+
+  return '';
+}
+
+async function callOpenAI(info, executorUserMessage, history, images = []) {
   const tools = TOOL_DEFINITIONS.map(t => ({
     type: 'function',
     function: {
@@ -112,12 +328,12 @@ async function callOpenAI(info, message, sceneSummary, history) {
   }));
 
   const messages = [
-    { role: 'system', content: `${SYSTEM_PROMPT}\n\nCurrent Scene Summary:\n${JSON.stringify(sceneSummary)}` },
-    ...(history || []).slice(-8).map(m => ({
+    { role: 'system', content: EXECUTOR_SYSTEM_PROMPT },
+    ...history.map(m => ({
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: String(m.content || '')
     })),
-    { role: 'user', content: message }
+    { role: 'user', content: buildOpenAIUserContent(executorUserMessage, images) }
   ];
 
   const resp = await fetch(`${info.baseUrl.replace(/\/$/, '')}/chat/completions`, {
@@ -131,7 +347,7 @@ async function callOpenAI(info, message, sceneSummary, history) {
       messages,
       tools,
       tool_choice: 'auto',
-      temperature: 0.2
+      temperature: 0.15
     })
   });
 
@@ -194,7 +410,7 @@ function sanitizeSchemaForGemini(schema) {
   return out;
 }
 
-async function callGemini(info, message, sceneSummary, history) {
+async function callGemini(info, executorUserMessage, history, images = []) {
   const functionDeclarations = TOOL_DEFINITIONS.map(t => {
     const decl = {
       name: t.name,
@@ -208,17 +424,13 @@ async function callGemini(info, message, sceneSummary, history) {
   });
 
   const contents = [
-    ...(history || []).slice(-8).map(m => ({
+    ...history.map(m => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '') }]
     })),
     {
       role: 'user',
-      parts: [
-        {
-          text: `Current Scene Summary:\n${JSON.stringify(sceneSummary)}\n\nUser request: ${message}`
-        }
-      ]
+      parts: buildGeminiUserParts(executorUserMessage, images)
     }
   ];
 
@@ -227,10 +439,10 @@ async function callGemini(info, message, sceneSummary, history) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      systemInstruction: { parts: [{ text: EXECUTOR_SYSTEM_PROMPT }] },
       contents,
       tools: [{ functionDeclarations }],
-      generationConfig: { temperature: 0.2 }
+      generationConfig: { temperature: 0.15 }
     })
   });
 
@@ -257,7 +469,7 @@ async function callGemini(info, message, sceneSummary, history) {
   return { reply: textParts.join('\n').trim(), rawCalls };
 }
 
-async function callAnthropic(info, message, sceneSummary, history) {
+async function callAnthropic(info, executorUserMessage, history, images = []) {
   const tools = TOOL_DEFINITIONS.map(t => ({
     name: t.name,
     description: t.description,
@@ -265,13 +477,13 @@ async function callAnthropic(info, message, sceneSummary, history) {
   }));
 
   const messages = [
-    ...(history || []).slice(-8).map(m => ({
+    ...history.map(m => ({
       role: m.role === 'assistant' ? 'assistant' : 'user',
       content: String(m.content || '')
     })),
     {
       role: 'user',
-      content: `Current Scene Summary:\n${JSON.stringify(sceneSummary)}\n\nUser request: ${message}`
+      content: buildAnthropicUserContent(executorUserMessage, images)
     }
   ];
 
@@ -284,8 +496,8 @@ async function callAnthropic(info, message, sceneSummary, history) {
     },
     body: JSON.stringify({
       model: info.model,
-      max_tokens: 1024,
-      system: SYSTEM_PROMPT,
+      max_tokens: 4096,
+      system: EXECUTOR_SYSTEM_PROMPT,
       tools,
       messages
     })
@@ -307,6 +519,19 @@ async function callAnthropic(info, message, sceneSummary, history) {
   }
 
   return { reply: textParts.join('\n').trim(), rawCalls };
+}
+
+async function callToolPlanner(info, executorUserMessage, history, images = []) {
+  if (info.provider === 'openai') {
+    return callOpenAI(info, executorUserMessage, history, images);
+  }
+  if (info.provider === 'gemini') {
+    return callGemini(info, executorUserMessage, history, images);
+  }
+  if (info.provider === 'anthropic') {
+    return callAnthropic(info, executorUserMessage, history, images);
+  }
+  return { reply: '', rawCalls: [] };
 }
 
 // ===========================================================================
@@ -801,40 +1026,212 @@ function runLocalPlanner(message, sceneSummary) {
  * Generates validated tool calls and assistant reply from a user message.
  * Uses OpenAI, Gemini, or Anthropic if configured via server env vars,
  * otherwise runs the built-in deterministic natural-language planner.
+ *
+ * When `enhancePrompt` is enabled on cloud providers, runs a layered pipeline
+ * over the exact same model (no model change):
+ *   Pass 1: Art-Director prompt enhancer -> grounded 3D Technical Blueprint
+ *   Pass 2: Executor tool-calling planner -> validated EditorAPI tool calls
+ *   Pass 3: Self-repair retry (if any tool calls failed schema validation)
  */
-export async function planUserRequest({ message, sceneSummary = {}, history = [] }) {
+export async function planUserRequest({
+  message,
+  sceneSummary = {},
+  history = [],
+  enhancePrompt = true,
+  continuation = null,
+  images = [],
+  critique = null
+}) {
   const info = getProviderInfo();
+  const envEnabled = (process.env.ENABLE_PROMPT_ENHANCER || 'true').trim().toLowerCase() !== 'false';
+  const useEnhancer = Boolean(enhancePrompt) && envEnabled;
+  const normalizedImages = normalizeImages(images);
+  const hasImages = normalizedImages.length > 0;
+
+  const effectiveMessage =
+    String(message || '').trim() ||
+    (hasImages
+      ? 'Analyze the attached reference image(s) and build the subject in 3D as accurately and richly as possible.'
+      : '');
+
   let rawReply = '';
   let rawCalls = [];
   let needsClarification = false;
+  let blueprint = critique?.blueprint || continuation?.blueprint || null;
+  let enhancementMode = critique
+    ? 'visual_critique'
+    : continuation
+      ? 'continuation'
+      : useEnhancer
+        ? 'bypassed'
+        : 'disabled';
+  let enhancementReason = critique
+    ? `visual_critique_pass_${Number(critique.critiquePass) || 1}`
+    : continuation
+      ? continuation.lastError
+        ? 'error_recovery'
+        : 'multi_step_loop'
+      : useEnhancer
+        ? 'local_provider'
+        : 'disabled_by_user';
+  let repaired = false;
 
-  if (info.provider === 'openai') {
-    const res = await callOpenAI(info, message, sceneSummary, history);
-    rawReply = res.reply;
-    rawCalls = res.rawCalls;
-  } else if (info.provider === 'gemini') {
-    const res = await callGemini(info, message, sceneSummary, history);
-    rawReply = res.reply;
-    rawCalls = res.rawCalls;
-  } else if (info.provider === 'anthropic') {
-    const res = await callAnthropic(info, message, sceneSummary, history);
-    rawReply = res.reply;
-    rawCalls = res.rawCalls;
-  } else {
-    const res = runLocalPlanner(message, sceneSummary);
+  if (info.provider === 'local') {
+    if (hasImages) {
+      return {
+        provider: info.provider,
+        model: info.model,
+        reply:
+          'Image-to-3D requires a vision-capable cloud LLM provider. Configure GEMINI_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY in your .env file and restart the server.',
+        toolCalls: [],
+        validationErrors: [],
+        needsClarification: false,
+        needsContinuation: false,
+        enhancement: {
+          mode: 'unsupported_local_vision',
+          reason: 'local_provider',
+          blueprint: null,
+          repaired: false
+        }
+      };
+    }
+    const res = runLocalPlanner(effectiveMessage, sceneSummary);
     rawReply = res.reply;
     rawCalls = res.rawCalls;
     needsClarification = Boolean(res.needsClarification);
+  } else {
+    const cleanHistory = normalizeHistory(history, effectiveMessage);
+
+    let executorMessage = '';
+
+    if (critique) {
+      // Visual Self-Critique pass: compare target reference image(s) with live 3D viewport render
+      executorMessage = buildVisualCritiqueMessage({
+        originalMessage: critique.originalMessage || effectiveMessage,
+        sceneSummary,
+        blueprint,
+        critiquePass: Number(critique.critiquePass) || 1,
+        referenceImageCount: Number(critique.referenceImageCount) || Math.max(1, normalizedImages.length - 1)
+      });
+    } else if (continuation) {
+      // Autonomous continuation / error recovery turn — skip Pass 1 and reuse blueprint
+      executorMessage = buildContinuationMessage({
+        originalMessage: continuation.originalMessage || effectiveMessage,
+        sceneSummary,
+        blueprint,
+        previousResults: continuation.previousResults || [],
+        lastError: continuation.lastError || null,
+        turn: Number(continuation.turn) || 2
+      });
+    } else {
+      const intent = classifyPromptIntent(effectiveMessage, { hasImages });
+      enhancementReason = intent.reason;
+
+      // Pass 1: Art-Director / Vision Blueprint Enhancement (same model, multimodal when images attached)
+      if (useEnhancer && intent.shouldEnhance) {
+        try {
+          const directorSystem = hasImages ? VISION_ART_DIRECTOR_SYSTEM_PROMPT : ART_DIRECTOR_SYSTEM_PROMPT;
+          const directorPrompt = hasImages
+            ? buildVisionArtDirectorPrompt(effectiveMessage, sceneSummary, normalizedImages.length)
+            : buildArtDirectorPrompt(effectiveMessage, sceneSummary);
+          const directorOutput = await callTextCompletion(
+            info,
+            directorSystem,
+            directorPrompt,
+            cleanHistory,
+            normalizedImages
+          );
+
+          if (directorOutput) {
+            const ambigMatch = directorOutput.match(/^AMBIGUOUS:\s*(.+)$/is);
+            if (ambigMatch) {
+              return {
+                provider: info.provider,
+                model: info.model,
+                reply: ambigMatch[1].trim(),
+                toolCalls: [],
+                validationErrors: [],
+                needsClarification: true,
+                needsContinuation: false,
+                enhancement: {
+                  mode: 'clarification',
+                  reason: intent.reason,
+                  blueprint: null,
+                  repaired: false
+                }
+              };
+            }
+            blueprint = directorOutput;
+            enhancementMode = hasImages ? 'vision_blueprint' : 'blueprint';
+          }
+        } catch (err) {
+          // Never fail the request if Pass 1 has a transient error; fall back to Pass 2 directly
+          enhancementMode = 'fallback';
+          enhancementReason = err.message || 'enhancer_error';
+        }
+      } else if (useEnhancer) {
+        enhancementMode = 'enriched';
+      }
+
+      executorMessage = buildExecutorUserMessage({
+        message: effectiveMessage,
+        sceneSummary,
+        blueprint
+      });
+    }
+
+    // Pass 2: Tool-Calling Executor (also receives attached images for direct visual grounding)
+    const res = await callToolPlanner(info, executorMessage, cleanHistory, normalizedImages);
+    rawReply = res.reply;
+    rawCalls = res.rawCalls;
+
+    // Pass 3: Automatic Schema Self-Repair (max 1 retry if any tool call failed validation)
+    const firstCheck = filterAndValidateToolCalls(rawCalls);
+    if (firstCheck.validationErrors.length > 0 && useEnhancer) {
+      try {
+        const repairMessage = buildValidationRepairMessage({
+          message: critique?.originalMessage || continuation?.originalMessage || effectiveMessage,
+          sceneSummary,
+          blueprint,
+          previousCalls: rawCalls,
+          validationErrors: firstCheck.validationErrors
+        });
+        const retryRes = await callToolPlanner(info, repairMessage, cleanHistory, normalizedImages);
+        const retryCheck = filterAndValidateToolCalls(retryRes.rawCalls);
+        if (
+          retryCheck.validationErrors.length < firstCheck.validationErrors.length ||
+          (retryCheck.validationErrors.length === 0 && retryCheck.validCalls.length > 0)
+        ) {
+          rawCalls = retryRes.rawCalls;
+          if (retryRes.reply) rawReply = retryRes.reply;
+          repaired = true;
+        }
+      } catch {
+        // Keep Pass 2 output if repair call fails
+      }
+    }
   }
 
   const { validCalls, validationErrors } = filterAndValidateToolCalls(rawCalls);
+  const needsContinuation =
+    info.provider !== 'local' && detectNeedsContinuation(rawReply, validCalls.length);
+  const cleanReply = stripControlTags(rawReply);
 
   return {
     provider: info.provider,
     model: info.model,
-    reply: rawReply,
+    reply: cleanReply,
     toolCalls: validCalls,
     validationErrors,
-    needsClarification: needsClarification || (validCalls.length === 0 && !validationErrors.length)
+    needsClarification:
+      !needsContinuation &&
+      (needsClarification || (validCalls.length === 0 && !validationErrors.length)),
+    needsContinuation,
+    enhancement: {
+      mode: enhancementMode,
+      reason: enhancementReason,
+      blueprint,
+      repaired
+    }
   };
 }
