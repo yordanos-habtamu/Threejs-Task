@@ -213,7 +213,7 @@ export function StudioCanvas({
             className="brand-title"
             style={{ textDecoration: 'none' }}
           >
-            {projectContext ? '← PROJECTS' : '3D STUDIO'}
+            {projectContext ? '← TESSEL' : 'TESSEL'}
           </Link>
           <span className="brand-divider" />
 

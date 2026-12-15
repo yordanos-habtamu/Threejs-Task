@@ -13,9 +13,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: '3D Studio — Cloud 3D Modeling & BYOK AI Platform',
+  title: 'TESSEL — Web 3D Modeling, BYOK AI & Community Store',
   description:
-    'Web-based 3D modeling, sculpting, CSG Boolean, and BYOK AI studio built for creators and teams.',
+    'Sculpt, run CSG Booleans, author PBR materials and GLSL shaders, and collaborate with cloud Proposals directly in the browser — powered by your own AI keys.',
 };
 
 export default function RootLayout({
@@ -25,7 +25,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable} dark`}>
-      <body className="min-h-screen bg-[#09090b] text-zinc-100 antialiased">
+      <body className="min-h-screen bg-[#09090b] text-zinc-100 antialiased selection:bg-[#e8833a]/30 selection:text-white">
         {children}
       </body>
     </html>

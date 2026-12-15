@@ -1,19 +1,31 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { Box, Loader2, Lock, Mail, User as UserIcon } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { signIn, signUp } from '@/lib/auth-client';
+import { BrandMark } from '@/components/BrandMark';
+import { HeroViewport3D } from '@/components/landing/HeroViewport3D';
 
-export default function LoginPage() {
+function AuthForm() {
   const router = useRouter();
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const searchParams = useSearchParams();
+  const initialMode = searchParams.get('mode') === 'signup' ? 'signup' : 'signin';
+
+  const [mode, setMode] = useState<'signin' | 'signup'>(initialMode);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const param = searchParams.get('mode');
+    if (param === 'signup') setMode('signup');
+    if (param === 'signin') setMode('signin');
+  }, [searchParams]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,129 +65,211 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090b] px-4 py-12 text-zinc-100">
-      <Link
-        href="/"
-        className="mb-8 flex items-center gap-2.5 text-sm font-bold tracking-wider text-white"
-      >
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-          <Box className="h-4 w-4" />
-        </span>
-        3D STUDIO
-      </Link>
+    <div className="mx-auto flex w-full max-w-[380px] flex-col">
+      <div className="mb-10 lg:hidden">
+        <Link href="/">
+          <BrandMark size={26} />
+        </Link>
+      </div>
 
-      <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#111114] p-7 shadow-2xl">
-        <div className="mb-6 grid grid-cols-2 rounded-lg border border-zinc-800 bg-zinc-950 p-1 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signin');
-              setError(null);
-            }}
-            className={`rounded-md py-2 transition ${
-              mode === 'signin'
-                ? 'bg-zinc-800 text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signup');
-              setError(null);
-            }}
-            className={`rounded-md py-2 transition ${
-              mode === 'signup'
-                ? 'bg-zinc-800 text-white'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Create Account
-          </button>
+      <div>
+        <div className="font-mono text-[11px] tracking-[0.16em] text-zinc-500 uppercase">
+          {mode === 'signin' ? 'Workspace Access' : 'New Workspace'}
         </div>
-
-        <h1 className="text-xl font-semibold text-white">
-          {mode === 'signin' ? 'Welcome back' : 'Create your workspace'}
+        <h1 className="mt-2 text-2xl font-semibold tracking-[-0.03em] text-white sm:text-[28px]">
+          {mode === 'signin' ? 'Sign in to TESSEL' : 'Create your account'}
         </h1>
-        <p className="mt-1 text-xs text-zinc-400">
+        <p className="mt-2 text-sm text-zinc-400">
           {mode === 'signin'
-            ? 'Sign in to access your BYOK keys and 3D Studio.'
-            : 'Automatically provisions a personal workspace on Neon Postgres.'}
+            ? 'Continue working on your cloud projects, Proposals, and BYOK keys.'
+            : 'Start modeling in the browser with continuous cloud autosave.'}
         </p>
+      </div>
 
-        {error && (
-          <div className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-            {error}
+      {error && (
+        <div className="mt-6 rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+        {mode === 'signup' && (
+          <div>
+            <label
+              htmlFor="auth-name"
+              className="mb-1.5 block text-xs font-medium text-zinc-300"
+            >
+              Full name
+            </label>
+            <input
+              id="auth-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Alex Mercer"
+              autoComplete="name"
+              required
+              className="w-full rounded-md border border-white/[0.12] bg-[#111114] px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 outline-none transition focus:border-zinc-400"
+            />
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          {mode === 'signup' && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                Display Name
-              </label>
-              <div className="relative">
-                <UserIcon className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-zinc-500" />
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Alex Mercer"
-                  required
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pr-3 pl-9 text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
-                />
-              </div>
-            </div>
-          )}
+        <div>
+          <label
+            htmlFor="auth-email"
+            className="mb-1.5 block text-xs font-medium text-zinc-300"
+          >
+            Email address
+          </label>
+          <input
+            id="auth-email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@studio.com"
+            autoComplete="email"
+            required
+            className="w-full rounded-md border border-white/[0.12] bg-[#111114] px-3.5 py-2.5 text-sm text-white placeholder-zinc-600 outline-none transition focus:border-zinc-400"
+          />
+        </div>
 
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-              Email Address
-            </label>
-            <div className="relative">
-              <Mail className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-zinc-500" />
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@studio.dev"
-                required
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pr-3 pl-9 text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <label
+              htmlFor="auth-password"
+              className="block text-xs font-medium text-zinc-300"
+            >
               Password
             </label>
-            <div className="relative">
-              <Lock className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-zinc-500" />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
-                minLength={8}
-                required
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pr-3 pl-9 text-sm text-white placeholder-zinc-500 outline-none focus:border-emerald-500"
-              />
-            </div>
+            {mode === 'signup' && (
+              <span className="font-mono text-[10px] text-zinc-500">MIN 8 CHARS</span>
+            )}
           </div>
+          <div className="relative">
+            <input
+              id="auth-password"
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+              minLength={8}
+              required
+              className="w-full rounded-md border border-white/[0.12] bg-[#111114] py-2.5 pr-10 pl-3.5 text-sm text-white placeholder-zinc-600 outline-none transition focus:border-zinc-400"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute top-1/2 right-3 -translate-y-1/2 text-zinc-500 transition hover:text-zinc-300"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+        </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-60"
-          >
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            {mode === 'signin' ? 'Sign In' : 'Create Account'}
-          </button>
-        </form>
+        <button
+          type="submit"
+          disabled={loading}
+          className="flex w-full items-center justify-center gap-2 rounded-md bg-[#f4f4f5] py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-60"
+        >
+          {loading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <>
+              {mode === 'signin' ? 'Sign in' : 'Create workspace'}
+              <ArrowRight className="h-4 w-4" />
+            </>
+          )}
+        </button>
+      </form>
+
+      <div className="mt-7 border-t border-white/[0.08] pt-6 text-sm text-zinc-400">
+        {mode === 'signin' ? (
+          <>
+            New to TESSEL?{' '}
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signup');
+                setError(null);
+              }}
+              className="font-medium text-white underline underline-offset-4 transition hover:text-[#e8833a]"
+            >
+              Create an account
+            </button>
+          </>
+        ) : (
+          <>
+            Already have an account?{' '}
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setError(null);
+              }}
+              className="font-medium text-white underline underline-offset-4 transition hover:text-[#e8833a]"
+            >
+              Sign in
+            </button>
+          </>
+        )}
       </div>
+
+      <div className="mt-6">
+        <Link
+          href="/store"
+          className="font-mono text-[11px] text-zinc-500 transition hover:text-zinc-300"
+        >
+          Or browse the public Model Store without an account →
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <div className="grid min-h-screen bg-[#09090b] text-zinc-100 lg:grid-cols-12">
+      {/* Left Architectural 3D Panel (Desktop) */}
+      <aside className="relative hidden flex-col justify-between border-r border-white/[0.08] bg-[#09090b] lg:col-span-6 lg:flex">
+        <div className="relative z-10 flex items-center justify-between px-8 py-6">
+          <Link href="/">
+            <BrandMark size={26} />
+          </Link>
+          <span className="font-mono text-[11px] text-zinc-500">TESSEL STUDIO // WEBGL 2</span>
+        </div>
+
+        <div className="relative flex-1">
+          <HeroViewport3D compact />
+        </div>
+
+        <div className="relative z-10 border-t border-white/[0.08] bg-[#09090b]/95 px-8 py-7 backdrop-blur">
+          <p className="max-w-md text-sm leading-relaxed text-zinc-300">
+            &ldquo;Your geometry, your AI keys, your Proposals — persisted cleanly in the cloud and
+            ready wherever you open a browser.&rdquo;
+          </p>
+          <div className="mt-4 flex flex-wrap gap-x-6 gap-y-1 font-mono text-[11px] text-zinc-500">
+            <span>AES-256-GCM BYOK VAULT</span>
+            <span>CONTINUOUS AUTOSAVE</span>
+            <span>FREE VIEWER LINKS</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Distraction-Free Auth Column */}
+      <main className="flex items-center justify-center px-6 py-12 sm:px-10 lg:col-span-6">
+        <Suspense
+          fallback={
+            <div className="flex items-center gap-2 text-xs text-zinc-500">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading...
+            </div>
+          }
+        >
+          <AuthForm />
+        </Suspense>
+      </main>
     </div>
   );
 }
