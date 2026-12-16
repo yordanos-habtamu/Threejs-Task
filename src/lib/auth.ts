@@ -14,7 +14,22 @@ function slugifyWorkspace(name: string): string {
   return `${base}-${crypto.randomBytes(3).toString('hex')}`;
 }
 
+const extraTrustedOrigins = (process.env.TRUSTED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 export const auth = betterAuth({
+  trustedOrigins: [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://*.ngrok-free.app',
+    'https://*.ngrok-free.dev',
+    'https://*.ngrok.io',
+    'https://*.ngrok.app',
+    'https://*.trycloudflare.com',
+    ...extraTrustedOrigins,
+  ],
   database: drizzleAdapter(db, {
     provider: 'pg',
     schema,
