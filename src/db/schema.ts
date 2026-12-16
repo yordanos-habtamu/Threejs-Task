@@ -297,3 +297,27 @@ export const storeLikes = pgTable(
   },
   (table) => [primaryKey({ columns: [table.userId, table.modelId] })]
 );
+
+// ============================================================================
+// Persistent, Token-Optimized Project AI Chat History & Agent Handoff
+// ============================================================================
+
+export const projectChatMessages = pgTable(
+  'project_chat_messages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: text('user_id').references(() => user.id, { onDelete: 'set null' }),
+    role: text('role').notNull(), // 'user' | 'assistant'
+    content: text('content').notNull(),
+    blueprint: text('blueprint'),
+    actionsSummary: jsonb('actions_summary').notNull().default([]),
+    provider: text('provider'),
+    model: text('model'),
+    imageCount: integer('image_count').notNull().default(0),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [index('project_chat_messages_project_idx').on(table.projectId)]
+);

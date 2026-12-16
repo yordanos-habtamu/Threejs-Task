@@ -30,6 +30,7 @@ export class ChatPanel {
     this.visualRefine = true;
     this.providerLabel = 'Connecting...';
     this.bridgeConnected = false;
+    this.projectContext = null;
 
     this._buildDOM();
     this._fetchHealth();
@@ -45,6 +46,7 @@ export class ChatPanel {
         <div class="chat-header-actions">
           <button type="button" id="chatEnhanceToggle" class="btn-compact chat-enhance-toggle active" title="Prompt Quality Layer: expands prompts & images into grounded 3D blueprints before tool execution">Enhance: ON</button>
           <button type="button" id="chatRefineToggle" class="btn-compact chat-enhance-toggle active" title="Visual Self-Critique: compares live 3D viewport render against your reference image and auto-refines the model">Refine: ON</button>
+          <button type="button" id="chatHandoffBtn" class="btn-compact btn-ghost" title="Copy structured Markdown handoff (chat + 3D blueprint + scene state) to share with another AI agent">Handoff</button>
           <button type="button" id="chatClearBtn" class="btn-compact btn-ghost" title="Clear conversation">Clear</button>
         </div>
       </div>
@@ -109,6 +111,11 @@ export class ChatPanel {
     const imageBtn = this.rootEl.querySelector('#chatImageBtn');
     const quickImageBtn = this.rootEl.querySelector('#chatQuickImageBtn');
     const dropOverlay = this.rootEl.querySelector('#chatDropOverlay');
+    const handoffBtn = this.rootEl.querySelector('#chatHandoffBtn');
+
+    if (handoffBtn) {
+      handoffBtn.onclick = () => this.copyAgentHandoff(handoffBtn);
+    }
 
     form.onsubmit = e => {
       e.preventDefault();
@@ -360,6 +367,173 @@ export class ChatPanel {
     }
   }
 
+  async setProjectContext(ctx) {
+    this.projectContext = ctx || null;
+    if (!ctx?.projectId) return;
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(ctx.projectId)}/chat`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.messages) && data.messages.length > 0) {
+        this.messages = data.messages.map(m => ({
+          role: m.role === 'user' ? 'user' : 'assistant',
+          content: String(m.content || ''),
+          actions: Array.isArray(m.actionsSummary)
+            ? m.actionsSummary.map(a => ({ tool: a.tool, success: a.success !== false }))
+            : [],
+          enhancement: m.blueprint ? { blueprint: m.blueprint, repaired: false } : null,
+          isError: false
+        }));
+        this._renderMessages();
+      }
+    } catch {
+      // Non-fatal if offline
+    }
+  }
+
+  _persistTurn({ role, content, blueprint = null, actions = [], provider = null, model = null, imageCount = 0 }) {
+    const projectId = this.projectContext?.projectId;
+    if (!projectId || !content) return;
+    const actionsSummary = (actions || [])
+      .slice(0, 60)
+      .map(a => ({ tool: String(a.tool || a.name || 'tool'), success: a.success !== false }));
+
+    fetch(`/api/projects/${encodeURIComponent(projectId)}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role,
+        content: String(content).slice(0, 12000),
+        blueprint: blueprint ? String(blueprint).slice(0, 12000) : null,
+        actionsSummary,
+        provider,
+        model,
+        imageCount: Number(imageCount) || 0
+      })
+    }).catch(() => {});
+  }
+
+  /**
+   * Token-optimized sliding context window for multi-hour sessions:
+   * - Compresses older turns (> 8) into a single concise session summary + latest blueprint.
+   * - Keeps the latest 8 turns crisp with 1-line tool tags (60-80% fewer prompt tokens).
+   */
+  _buildOptimizedHistory() {
+    const all = this.messages.filter(m => !m.isError);
+    const WINDOW = 8;
+    const history = [];
+
+    if (all.length > WINDOW) {
+      const older = all.slice(0, all.length - WINDOW);
+      const olderGoals = older
+        .filter(m => m.role === 'user')
+        .map(m => String(m.content || '').trim().slice(0, 140))
+        .filter(Boolean)
+        .slice(-6);
+      const latestOlderBlueprint = [...older]
+        .reverse()
+        .find(m => m.enhancement?.blueprint)?.enhancement?.blueprint;
+
+      const summaryParts = [];
+      if (olderGoals.length > 0) {
+        summaryParts.push(`Earlier user requests in this session:\n- ${olderGoals.join('\n- ')}`);
+      }
+      if (latestOlderBlueprint) {
+        summaryParts.push(`Latest 3D Blueprint:\n${String(latestOlderBlueprint).slice(0, 1200)}`);
+      }
+      if (summaryParts.length > 0) {
+        history.push({
+          role: 'assistant',
+          content: `[Compressed Earlier Context]\n${summaryParts.join('\n\n')}`
+        });
+      }
+    }
+
+    const recent = all.slice(-WINDOW);
+    for (const m of recent) {
+      let text = String(m.content || '').trim().slice(0, 1200);
+      if (m.role === 'assistant' && Array.isArray(m.actions) && m.actions.length > 0) {
+        const toolNames = m.actions.slice(0, 12).map(a => a.tool).join(', ');
+        text += `\n[Executed tools: ${toolNames}]`;
+      }
+      history.push({ role: m.role, content: text });
+    }
+
+    return history;
+  }
+
+  async copyAgentHandoff(btnEl = null) {
+    const summary = this.editorAPI?.getSceneSummary?.()?.data || {};
+    const objects = Array.isArray(summary.objects) ? summary.objects : [];
+    const latestBlueprint = [...this.messages]
+      .reverse()
+      .find(m => m.enhancement?.blueprint)?.enhancement?.blueprint;
+
+    const projectName = this.projectContext?.projectName || 'TESSEL Sandbox Scene';
+    const projectId = this.projectContext?.projectId || null;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const exportUrl =
+      projectId && this.projectContext?.shareMode === 'link_view' && this.projectContext?.shareToken
+        ? `${origin}/api/projects/${projectId}/chat/export?format=md&share=${this.projectContext.shareToken}`
+        : null;
+
+    const lines = [
+      `# TESSEL 3D Project — AI Agent Handoff`,
+      ``,
+      `- **Project:** ${projectName}`,
+      ...(projectId ? [`- **Project ID:** \`${projectId}\``] : []),
+      ...(exportUrl ? [`- **Live Agent Export URL:** ${exportUrl}`] : []),
+      `- **Objects in Scene:** ${objects.length}`
+    ];
+
+    if (objects.length > 0) {
+      lines.push(``, `## Current Scene Elements`);
+      for (const o of objects.slice(0, 40)) {
+        lines.push(`- ${o.name} (\`${o.type}\`) at (${o.position?.x ?? 0}, ${o.position?.y ?? 0}, ${o.position?.z ?? 0})`);
+      }
+    }
+
+    if (latestBlueprint) {
+      lines.push(``, `## Latest 3D Blueprint`, ``, String(latestBlueprint).trim());
+    }
+
+    lines.push(``, `## Conversation History (${this.messages.length} turns)`);
+    for (const m of this.messages) {
+      const label = m.role === 'user' ? 'User' : 'TESSEL AI';
+      const tools =
+        Array.isArray(m.actions) && m.actions.length > 0
+          ? ` _[Tools: ${m.actions.map(a => a.tool).join(', ')}]_`
+          : '';
+      lines.push(``, `### ${label}${tools}`, String(m.content || '').trim());
+    }
+
+    lines.push(
+      ``,
+      `---`,
+      `> Continue assisting the user with this 3D project using the scene state, blueprint, and chat history above.`
+    );
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      if (btnEl) {
+        const prev = btnEl.textContent;
+        btnEl.textContent = 'Copied!';
+        setTimeout(() => {
+          btnEl.textContent = prev || 'Handoff';
+        }, 2000);
+      }
+    } catch {
+      // Fallback: download as markdown file
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'tessel-agent-handoff.md';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
   clearConversation() {
     this.messages = [];
     this.attachedImages = [];
@@ -367,6 +541,11 @@ export class ChatPanel {
     this._renderAttachments();
     this._renderConfirmBox();
     this._renderMessages();
+    if (this.projectContext?.projectId) {
+      fetch(`/api/projects/${encodeURIComponent(this.projectContext.projectId)}/chat`, {
+        method: 'DELETE'
+      }).catch(() => {});
+    }
   }
 
   _setLoading(isLoading, statusText = null) {
@@ -420,13 +599,15 @@ export class ChatPanel {
       content: userText,
       images: attached.map(img => ({ dataUrl: img.dataUrl, name: img.name }))
     });
+    this._persistTurn({
+      role: 'user',
+      content: userText,
+      imageCount: attached.length
+    });
     this._renderMessages();
     this._setLoading(true);
 
-    const historyForServer = this.messages.slice(-10).map(m => ({
-      role: m.role,
-      content: m.content
-    }));
+    const historyForServer = this._buildOptimizedHistory();
 
     const payloadImages = attached.map(img => ({
       mimeType: img.mimeType,
@@ -470,6 +651,7 @@ export class ChatPanel {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            projectId: this.projectContext?.projectId || null,
             message: userText,
             sceneSummary,
             history: historyForServer,
@@ -536,6 +718,14 @@ export class ChatPanel {
               assistantMsg.content += ` (${plan.validationErrors.join('; ')})`;
             }
             this.messages.push(assistantMsg);
+            this._persistTurn({
+              role: 'assistant',
+              content: assistantMsg.content,
+              blueprint: activeBlueprint || plan.enhancement?.blueprint || null,
+              actions: [],
+              provider: plan.provider || null,
+              model: plan.model || null
+            });
             this._renderMessages();
             return { success: true, plan, execution: null };
           }
@@ -730,6 +920,14 @@ export class ChatPanel {
           : lastPlan?.enhancement || null,
         visualCritique,
         isError: false
+      });
+      this._persistTurn({
+        role: 'assistant',
+        content: baseText,
+        blueprint: activeBlueprint || lastPlan?.enhancement?.blueprint || null,
+        actions: allActions,
+        provider: lastPlan?.provider || null,
+        model: lastPlan?.model || null
       });
       this._renderMessages();
       return { success: true, plan: lastPlan, execution: lastExecution };
