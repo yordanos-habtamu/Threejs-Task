@@ -4,6 +4,26 @@ import { Navbar } from '@/components/Navbar';
 import { BrandMark } from '@/components/BrandMark';
 import { HeroViewport3D } from '@/components/landing/HeroViewport3D';
 import { getServerSession } from '@/lib/session';
+import { getSiteUrl } from '@/lib/site';
+
+const FAQS = [
+  {
+    q: 'What is TESSEL?',
+    a: 'TESSEL is a browser-native 3D modeling, BVH sculpting, CSG Boolean, and PBR/GLSL shader studio with cloud-saved projects, copy-on-write Proposals, a Bring-Your-Own-Key (BYOK) AI Art Director, and a free Community Model Store.',
+  },
+  {
+    q: 'How does Bring Your Own Key (BYOK) AI work?',
+    a: 'Connect your own OpenAI, Google Gemini, Anthropic Claude, OpenRouter, or custom OpenAI-compatible API key in Settings. Keys are encrypted at rest with AES-256-GCM on the server, never sent back to the browser, and incur zero token markup from TESSEL.',
+  },
+  {
+    q: 'What 3D formats can I export from TESSEL?',
+    a: 'You can export any scene directly in the browser as binary GLB (glTF 2.0), binary STL for 3D printing, OBJ, JSON manifests, and Showcase Mode PNG or WebM turntable renders.',
+  },
+  {
+    q: 'Do collaborators need an account to view my 3D model?',
+    a: 'No. Any project can generate a free read-only Viewer link so clients or teammates can orbit and inspect the 3D scene in their browser without signing up.',
+  },
+];
 
 const SPECS = [
   'BVH SCULPTING',
@@ -17,9 +37,56 @@ const SPECS = [
 export default async function HomePage() {
   const session = await getServerSession();
   const primaryHref = session?.user ? '/dashboard' : '/login?mode=signup';
+  const siteUrl = getSiteUrl();
+
+  const softwareJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'TESSEL',
+    applicationCategory: 'DesignApplication',
+    operatingSystem: 'Web Browser',
+    url: siteUrl,
+    description:
+      'Browser-native 3D modeling, BVH sculpting, CSG Booleans, PBR materials, BYOK AI Art Director, cloud Proposals, and Community Model Store.',
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD',
+    },
+    featureList: [
+      'BVH-accelerated 3D mesh sculpting with symmetry',
+      'Real-time CSG Union, Subtract, and Intersect Booleans',
+      'PBR material editor and custom GLSL shaders',
+      'Encrypted AES-256-GCM Bring Your Own Key (BYOK) AI Art Director',
+      'Continuous 3-tier cloud autosave and copy-on-write Proposals',
+      'GLB, STL, OBJ, PNG, and WebM export',
+      'Community Model Store with CC0 and CC-BY licenses',
+    ],
+  };
+
+  const faqJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: FAQS.map((item) => ({
+      '@type': 'Question',
+      name: item.q,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: item.a,
+      },
+    })),
+  };
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-100">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+      />
       <Navbar />
 
       {/* ================================================================= */}
@@ -243,6 +310,31 @@ export default async function HomePage() {
       </section>
 
       {/* ================================================================= */}
+      {/* FAQ (CRAWLABLE + LLM CITATION FRIENDLY)                           */}
+      {/* ================================================================= */}
+      <section className="border-b border-white/[0.07]">
+        <div className="mx-auto max-w-7xl px-5 py-20 sm:px-8">
+          <div className="max-w-xl">
+            <div className="font-mono text-xs tracking-[0.16em] text-zinc-500 uppercase">
+              Questions &amp; Answers
+            </div>
+            <h2 className="mt-3 text-2xl font-semibold tracking-[-0.03em] text-white sm:text-3xl">
+              Technical &amp; workflow FAQ.
+            </h2>
+          </div>
+
+          <dl className="mt-10 grid gap-8 md:grid-cols-2">
+            {FAQS.map((item) => (
+              <div key={item.q} className="border-t border-white/[0.08] pt-5">
+                <dt className="text-sm font-semibold text-white">{item.q}</dt>
+                <dd className="mt-2 text-sm leading-relaxed text-zinc-400">{item.a}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
+      {/* ================================================================= */}
       {/* CLOSING CTA & EDITORIAL FOOTER                                    */}
       {/* ================================================================= */}
       <section className="mx-auto max-w-7xl px-5 py-20 sm:px-8">
@@ -292,6 +384,9 @@ export default async function HomePage() {
             </Link>
             <Link href="/studio" className="hover:text-zinc-200">
               Sandbox
+            </Link>
+            <Link href="/llms.txt" className="font-mono hover:text-zinc-200">
+              llms.txt
             </Link>
           </div>
         </footer>

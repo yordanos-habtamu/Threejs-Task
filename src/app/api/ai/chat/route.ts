@@ -5,6 +5,8 @@ import { getServerSession } from '@/lib/session';
 import { decryptApiKey } from '@/lib/crypto/byokVault';
 import { planUserRequest } from '@/lib/ai/llmProvider';
 
+export const maxDuration = 60;
+
 export async function POST(req: Request) {
   const session = await getServerSession();
   if (!session?.user) {

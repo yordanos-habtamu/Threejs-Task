@@ -19,17 +19,31 @@ const extraTrustedOrigins = (process.env.TRUSTED_ORIGINS || '')
   .map((o) => o.trim())
   .filter(Boolean);
 
+const dynamicVercelOrigins = [
+  process.env.NEXT_PUBLIC_APP_URL,
+  process.env.BETTER_AUTH_URL,
+  process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+  process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : null,
+  process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : null,
+].filter((v): v is string => Boolean(v));
+
 export const auth = betterAuth({
-  trustedOrigins: [
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-    'https://*.ngrok-free.app',
-    'https://*.ngrok-free.dev',
-    'https://*.ngrok.io',
-    'https://*.ngrok.app',
-    'https://*.trycloudflare.com',
-    ...extraTrustedOrigins,
-  ],
+  trustedOrigins: Array.from(
+    new Set([
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+      'https://*.ngrok-free.app',
+      'https://*.ngrok-free.dev',
+      'https://*.ngrok.io',
+      'https://*.ngrok.app',
+      'https://*.trycloudflare.com',
+      'https://*.vercel.app',
+      ...dynamicVercelOrigins,
+      ...extraTrustedOrigins,
+    ])
+  ),
   database: drizzleAdapter(db, {
     provider: 'pg',
     schema,
