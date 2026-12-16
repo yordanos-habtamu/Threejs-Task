@@ -77,6 +77,16 @@ export function StudioCanvas({
         }
       }
 
+      // Wire persistent per-project AI chat history & agent handoff context
+      if (projectContext && editorInstance.chatPanel?.setProjectContext) {
+        editorInstance.chatPanel.setProjectContext({
+          projectId: projectContext.projectId,
+          projectName: projectContext.projectName,
+          shareMode: projectContext.shareMode,
+          shareToken: projectContext.shareToken,
+        });
+      }
+
       // Wire continuous 3-tier AutosaveManager for editable cloud projects
       if (projectContext && projectContext.activeProposalId && !isReadOnly) {
         const autosave = new AutosaveManager({
@@ -186,6 +196,10 @@ export function StudioCanvas({
       const data = await resp.json();
       setShareMode(data.project.shareMode);
       setShareToken(data.project.shareToken);
+      if (editorRef.current?.chatPanel?.projectContext) {
+        editorRef.current.chatPanel.projectContext.shareMode = data.project.shareMode;
+        editorRef.current.chatPanel.projectContext.shareToken = data.project.shareToken;
+      }
       if (data.project.shareMode === 'link_view' && data.project.shareToken) {
         const shareUrl = `${window.location.origin}/projects/${projectContext.projectId}?share=${data.project.shareToken}`;
         await navigator.clipboard?.writeText(shareUrl).catch(() => {});
