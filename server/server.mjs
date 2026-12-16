@@ -193,14 +193,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/chat') {
       const body = await readJsonBody(req);
       const message = typeof body.message === 'string' ? body.message.trim() : '';
-      if (!message) {
-        return sendJson(res, 400, { success: false, error: 'Message cannot be empty.' });
+      const images = Array.isArray(body.images) ? body.images : [];
+      if (!message && images.length === 0) {
+        return sendJson(res, 400, { success: false, error: 'Message or reference image is required.' });
       }
 
       const plan = await planUserRequest({
         message,
         sceneSummary: body.sceneSummary || {},
-        history: Array.isArray(body.history) ? body.history : []
+        history: Array.isArray(body.history) ? body.history : [],
+        enhancePrompt: body.enhancePrompt !== false,
+        continuation: body.continuation && typeof body.continuation === 'object' ? body.continuation : null,
+        images,
+        critique: body.critique && typeof body.critique === 'object' ? body.critique : null
       });
 
       return sendJson(res, 200, { success: true, ...plan });

@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #09090b;
+  --bg-surface: #111114;
+  --bg-elevated: #18181b;
+  --border-subtle: #27272a;
+}
+
+body {
+  background-color: var(--bg-base);
+  color: #f4f4f5;
+  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+}
+
+code, pre, kbd {
+  font-family: var(--font-jetbrains-mono), ui-monospace, monospace;
+}

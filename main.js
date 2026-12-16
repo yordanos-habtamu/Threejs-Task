@@ -85,6 +85,8 @@ export class ThreeJSEditor {
     this._pointerDownPos = null;
     this._gizmoClickedOnDown = false;
     this._wasGizmoDragging = false;
+    this._activePointers = new Set();
+    this._multiSelectMode = false;
     this._materialSlotIndex = 'all';
     this._materialSharedMode = false;
     this._liveMaterialSession = null;
@@ -115,9 +117,10 @@ export class ThreeJSEditor {
 
   _setupRenderer() {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
+    this.renderer.domElement.style.touchAction = 'none';
     document.body.appendChild(this.renderer.domElement);
     this.scene.background = new THREE.Color(0x0a0a0b);
   }
@@ -153,6 +156,7 @@ export class ThreeJSEditor {
     this.gizmo.setRotationSnap(Math.PI / 12);
     this.gizmo.setScaleSnap(0.25);
     this.gizmo.setSpace('world');
+    this.gizmo.setSize(window.innerWidth <= 768 ? 1.2 : 1.0);
     this.scene.add(this.gizmo);
 
     // Pause camera orbit while dragging a TransformControls handle,
@@ -249,6 +253,7 @@ export class ThreeJSEditor {
     canvas.addEventListener('pointerdown', e => this._onPointerDown(e));
     canvas.addEventListener('pointermove', e => this._onPointerMove(e));
     canvas.addEventListener('pointerup', e => this._onPointerUp(e));
+    canvas.addEventListener('pointercancel', e => this._onPointerCancel(e));
     canvas.addEventListener('pointerleave', () => this._onPointerLeave());
   }
 
@@ -264,7 +269,7 @@ export class ThreeJSEditor {
       moveToGroupBtn: document.getElementById('moveToGroupBtn'),
       deleteSelectedBtn: document.getElementById('hierarchyDeleteSelectedBtn'),
       onSelect: (id, { shiftKey }) => {
-        if (shiftKey) {
+        if (shiftKey || this._multiSelectMode) {
           this.selectionManager.toggle(id);
         } else {
           this.selectionManager.select(id);
@@ -498,8 +503,20 @@ export class ThreeJSEditor {
   }
 
   _onPointerDown(e) {
+    this._activePointers.add(e.pointerId);
+
+    // Multi-touch gesture (pinch-to-zoom / two-finger pan): never trigger tap or sculpt stroke
+    if (this._activePointers.size > 1) {
+      this._pointerDownPos = null;
+      if (this.sculptManager?.isStroking()) {
+        this.sculptManager.endStroke();
+        this.orbit.enabled = true;
+      }
+      return;
+    }
+
     if (this.sculptManager?.isActive()) {
-      if (e.button === 0) {
+      if (e.button === 0 && e.isPrimary !== false) {
         const ndc = this._getCanvasNDC(e);
         const started = this.sculptManager.beginStroke(ndc.x, ndc.y, {
           invert: e.altKey
@@ -516,22 +533,25 @@ export class ThreeJSEditor {
       return;
     }
 
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.isPrimary === false) return;
     this._pointerDownPos = { x: e.clientX, y: e.clientY };
     this._gizmoClickedOnDown = this.gizmo.axis !== null;
   }
 
   _onPointerMove(e) {
     if (!this.sculptManager?.isActive()) return;
+    if (this._activePointers.size > 1) return;
     const ndc = this._getCanvasNDC(e);
     if (this.sculptManager.isStroking()) {
       this.sculptManager.continueStroke(ndc.x, ndc.y, { invert: e.altKey });
-    } else {
+    } else if (e.pointerType !== 'touch') {
       this.sculptManager.updateHover(ndc.x, ndc.y);
     }
   }
 
   _onPointerUp(e) {
+    this._activePointers.delete(e.pointerId);
+
     if (this.sculptManager?.isActive()) {
       if (this.sculptManager.isStroking()) {
         this.sculptManager.endStroke();
@@ -552,14 +572,25 @@ export class ThreeJSEditor {
     const dx = e.clientX - this._pointerDownPos.x;
     const dy = e.clientY - this._pointerDownPos.y;
     const movedDistance = Math.hypot(dx, dy);
+    const tapThreshold = e.pointerType === 'touch' ? 12 : 5;
     this._pointerDownPos = null;
 
-    if (movedDistance > 5 || this._wasGizmoDragging || this._gizmoClickedOnDown) {
+    if (movedDistance > tapThreshold || this._wasGizmoDragging || this._gizmoClickedOnDown) {
       this._gizmoClickedOnDown = false;
       return;
     }
 
     this._handleCanvasClick(e);
+  }
+
+  _onPointerCancel(e) {
+    this._activePointers.delete(e.pointerId);
+    this._pointerDownPos = null;
+    this._gizmoClickedOnDown = false;
+    if (this.sculptManager?.isStroking()) {
+      this.sculptManager.endStroke();
+      this.orbit.enabled = true;
+    }
   }
 
   _onPointerLeave() {
@@ -590,11 +621,13 @@ export class ThreeJSEditor {
       break;
     }
 
+    const isAdditive = Boolean(e.shiftKey || this._multiSelectMode);
+
     if (pickedRecord) {
       if (this.lightingManager.getSelectedLightId()) {
         this.lightingManager.setSelectedLightId(null);
       }
-      if (e.shiftKey) {
+      if (isAdditive) {
         this.selectionManager.toggle(pickedRecord.id);
       } else {
         this.selectionManager.select(pickedRecord.id);
@@ -605,13 +638,13 @@ export class ThreeJSEditor {
         this.lightingManager.getPickableGizmos(),
         false
       );
-      if (lightHits.length > 0 && !e.shiftKey) {
+      if (lightHits.length > 0 && !isAdditive) {
         const meta = lightHits[0].object.userData;
         this.selectLight(meta.pickLightId, Boolean(meta.isTarget));
         return;
       }
 
-      if (!e.shiftKey) {
+      if (!isAdditive) {
         this.selectionManager.clear();
         if (this.lightingManager.getSelectedLightId()) {
           this.selectLight(null);
@@ -2520,10 +2553,144 @@ export class ThreeJSEditor {
     document.getElementById('deleteBtn').onclick = () => this.deleteSelected();
     document.getElementById('undoBtn').onclick = () => this.undo();
     document.getElementById('redoBtn').onclick = () => this.redo();
-    document.getElementById('themeBtn').onclick = () => this.toggleTheme();
-    document.getElementById('saveBtn').onclick = () => this.saveScene();
-    document.getElementById('loadBtn').onclick = () =>
+
+    // Mobile responsive controls: Inspector sheet/drawer, AI shortcut, overflow menu, color sync, multi-select
+    const rightSidebar = document.getElementById('rightSidebar');
+    const mobileInspectorBtn = document.getElementById('mobileInspectorBtn');
+    const mobileAiBtn = document.getElementById('mobileAiBtn');
+    const mobileSheetCloseBtn = document.getElementById('mobileSheetCloseBtn');
+    const mobileSheetExpandBtn = document.getElementById('mobileSheetExpandBtn');
+    const mobileSheetBackdrop = document.getElementById('mobileSheetBackdrop');
+    const mobileMoreBtn = document.getElementById('mobileMoreBtn');
+    const topbarOverflowMenu = document.getElementById('topbarOverflowMenu');
+    const multiSelectBtn = document.getElementById('multiSelectBtn');
+    const colorPicker = document.getElementById('colorPicker');
+    const mobileColorPicker = document.getElementById('mobileColorPicker');
+
+    const isAiTabActive = () =>
+      !document.getElementById('aiTabPane')?.classList.contains('tab-pane-hidden');
+
+    const syncMobileHeaderButtons = () => {
+      const open = Boolean(rightSidebar?.classList.contains('mobile-open'));
+      const aiActive = open && isAiTabActive();
+      mobileInspectorBtn?.classList.toggle('active-mode', open && !aiActive);
+      mobileInspectorBtn?.setAttribute('aria-expanded', String(open));
+      mobileAiBtn?.classList.toggle('active-mode', aiActive);
+      mobileAiBtn?.setAttribute('aria-expanded', String(aiActive));
+    };
+
+    const closeOverflowMenu = () => {
+      topbarOverflowMenu?.classList.remove('open');
+      mobileMoreBtn?.setAttribute('aria-expanded', 'false');
+    };
+
+    const setMobileInspectorOpen = open => {
+      if (!rightSidebar) return;
+      rightSidebar.classList.toggle('mobile-open', open);
+      if (!open) {
+        rightSidebar.classList.remove('mobile-expanded');
+        if (mobileSheetExpandBtn) mobileSheetExpandBtn.textContent = '⤢';
+      }
+      syncMobileHeaderButtons();
+      mobileSheetBackdrop?.classList.toggle('hidden', !open);
+      if (open) {
+        closeAddPopover();
+        closeOverflowMenu();
+        requestAnimationFrame(() => this.materialPanel?.resizePreview());
+      }
+    };
+
+    if (mobileInspectorBtn) {
+      mobileInspectorBtn.onclick = e => {
+        e.stopPropagation();
+        const isOpen = rightSidebar?.classList.contains('mobile-open');
+        setMobileInspectorOpen(!isOpen);
+      };
+    }
+    if (mobileAiBtn) {
+      mobileAiBtn.onclick = e => {
+        e.stopPropagation();
+        const isOpen = rightSidebar?.classList.contains('mobile-open');
+        if (isOpen && isAiTabActive()) {
+          setMobileInspectorOpen(false);
+        } else {
+          this.setRightTab('ai');
+          setMobileInspectorOpen(true);
+        }
+      };
+    }
+    document.querySelectorAll('[data-right-tab]').forEach(btn => {
+      btn.addEventListener('click', () => syncMobileHeaderButtons());
+    });
+    if (mobileSheetCloseBtn) {
+      mobileSheetCloseBtn.onclick = () => setMobileInspectorOpen(false);
+    }
+    if (mobileSheetBackdrop) {
+      mobileSheetBackdrop.onclick = () => setMobileInspectorOpen(false);
+    }
+    if (mobileSheetExpandBtn && rightSidebar) {
+      mobileSheetExpandBtn.onclick = () => {
+        const expanded = rightSidebar.classList.toggle('mobile-expanded');
+        mobileSheetExpandBtn.textContent = expanded ? '⤡' : '⤢';
+        requestAnimationFrame(() => this.materialPanel?.resizePreview());
+      };
+    }
+
+    if (mobileMoreBtn && topbarOverflowMenu) {
+      mobileMoreBtn.onclick = e => {
+        e.stopPropagation();
+        const willOpen = !topbarOverflowMenu.classList.contains('open');
+        closeAddPopover();
+        topbarOverflowMenu.classList.toggle('open', willOpen);
+        mobileMoreBtn.setAttribute('aria-expanded', String(willOpen));
+      };
+      document.addEventListener('pointerdown', e => {
+        if (
+          topbarOverflowMenu.classList.contains('open') &&
+          !topbarOverflowMenu.contains(e.target) &&
+          e.target !== mobileMoreBtn
+        ) {
+          closeOverflowMenu();
+        }
+      });
+    }
+
+    if (multiSelectBtn) {
+      multiSelectBtn.onclick = () => {
+        this._multiSelectMode = !this._multiSelectMode;
+        multiSelectBtn.classList.toggle('active-mode', this._multiSelectMode);
+        multiSelectBtn.setAttribute('aria-pressed', String(this._multiSelectMode));
+        this.setStatus(
+          this._multiSelectMode
+            ? 'Multi-Select ON: tap objects to add/remove from selection.'
+            : 'Multi-Select OFF.',
+          'info'
+        );
+      };
+    }
+
+    if (colorPicker && mobileColorPicker) {
+      mobileColorPicker.value = colorPicker.value;
+      mobileColorPicker.oninput = () => {
+        colorPicker.value = mobileColorPicker.value;
+      };
+      colorPicker.oninput = () => {
+        mobileColorPicker.value = colorPicker.value;
+      };
+    }
+
+    document.getElementById('themeBtn').onclick = () => {
+      closeOverflowMenu();
+      this.toggleTheme();
+    };
+    document.getElementById('saveBtn').onclick = () => {
+      closeOverflowMenu();
+      this.saveScene();
+    };
+    document.getElementById('loadBtn').onclick = () => {
+      closeOverflowMenu();
       document.getElementById('fileInput').click();
+    };
     const sculptBannerExitBtn = document.getElementById('sculptBannerExitBtn');
     if (sculptBannerExitBtn) {
       sculptBannerExitBtn.onclick = () => this.exitSculptMode();
@@ -2567,6 +2734,10 @@ export class ThreeJSEditor {
       } else if (e.key === 'Escape') {
         if (addPopover && !addPopover.classList.contains('hidden')) {
           closeAddPopover();
+        } else if (topbarOverflowMenu?.classList.contains('open')) {
+          closeOverflowMenu();
+        } else if (rightSidebar?.classList.contains('mobile-open')) {
+          setMobileInspectorOpen(false);
         } else if (this.renderManager?.isShowcaseActive()) {
           this.exitShowcaseMode();
         } else if (sculptActive) {
@@ -2610,11 +2781,26 @@ export class ThreeJSEditor {
       }
     });
 
-    window.addEventListener('resize', () => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
+    const handleViewportResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.renderManager?.resize(window.innerWidth, window.innerHeight);
+      this.renderer.setSize(w, h);
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderManager?.resize(w, h);
+      this.gizmo?.setSize(w <= 768 ? 1.2 : 1.0);
+      if (w > 900 && rightSidebar?.classList.contains('mobile-open')) {
+        setMobileInspectorOpen(false);
+      }
+      if (w > 768 && topbarOverflowMenu?.classList.contains('open')) {
+        closeOverflowMenu();
+      }
+    };
+
+    window.addEventListener('resize', handleViewportResize);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(handleViewportResize, 120);
     });
   }
 
