@@ -39,15 +39,36 @@ export function middleware(req: NextRequest) {
   }
 
   if (wantsMarkdown(req)) {
-    // Serve Markdown directly for homepage & /docs when agents negotiate Accept: text/markdown
+    // Serve Markdown directly with guaranteed Content-Type: text/markdown & Vary: Accept
     if (pathname === '/' || pathname === '/docs') {
-      const target = pathname === '/' ? '/llms.txt' : '/llms-full.txt';
-      const url = req.nextUrl.clone();
-      url.pathname = target;
-      const res = NextResponse.rewrite(url);
-      res.headers.set('Vary', 'Accept');
-      res.headers.set('Content-Type', 'text/markdown; charset=utf-8');
-      return res;
+      const origin = req.nextUrl.origin;
+      const body = [
+        `# TESSEL`,
+        ``,
+        `> TESSEL is a browser-native 3D modeling, sculpting, CSG Boolean, and Bring-Your-Own-Key (BYOK) AI studio with long-lived cloud projects, branching Proposals, and a free Community Model Store.`,
+        ``,
+        `## When to Use TESSEL`,
+        `- Model, sculpt, or Boolean 3D geometry in any browser without installing desktop CAD tools.`,
+        `- Bring your own OpenAI, Google Gemini, Anthropic Claude, OpenRouter, or custom endpoint API key (encrypted with AES-256-GCM, zero token markup).`,
+        `- Collaborate on long-lived 3D projects with 3-tier autosave, copy-on-write Proposals, persistent AI chat, and free read-only Viewer links.`,
+        `- Search, preview, download, or remix free CC0/CC-BY 3D models (GLB / STL / OBJ) via \`GET ${origin}/api/store/models\`.`,
+        ``,
+        `## Machine-Readable Resources`,
+        `- [Full Technical Reference (llms-full.txt)](${origin}/llms-full.txt)`,
+        `- [Agent Index (llms.txt)](${origin}/llms.txt)`,
+        `- [OpenAPI 3.1 Specification](${origin}/openapi.json)`,
+        `- [API Documentation](${origin}/docs)`,
+        `- [Community Model Store](${origin}/store)`,
+      ].join('\n');
+
+      return new NextResponse(body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          Vary: 'Accept',
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
     }
 
     // Check if path is an unknown non-dynamic route -> return Agent-Friendly Markdown 404

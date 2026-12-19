@@ -26,6 +26,10 @@ const nextConfig: NextConfig = {
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
         ],
       },
+      {
+        source: '/',
+        headers: [{ key: 'Vary', value: 'Accept' }],
+      },
     ];
   },
 };
