@@ -64,6 +64,26 @@ export default async function HomePage() {
     ],
   };
 
+  const orgJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: 'TESSEL',
+    url: siteUrl,
+    logo: `${siteUrl}/icon.svg`,
+    sameAs: ['https://github.com/yordanos-habtamu/Threejs-Task'],
+    contactPoint: {
+      '@type': 'ContactPoint',
+      email: 'support@tessel.studio',
+      contactType: 'technical support',
+      url: `${siteUrl}/contact`,
+    },
+    address: {
+      '@type': 'PostalAddress',
+      addressLocality: 'Addis Ababa',
+      addressCountry: 'ET',
+    },
+  };
+
   const faqJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
@@ -82,6 +102,10 @@ export default async function HomePage() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(orgJsonLd) }}
       />
       <script
         type="application/ld+json"
@@ -379,15 +403,32 @@ export default async function HomePage() {
             <Link href="/store" className="hover:text-zinc-200">
               Model Store
             </Link>
-            <Link href="/settings/keys" className="hover:text-zinc-200">
-              BYOK Vault
+            <Link href="/docs" className="hover:text-zinc-200">
+              API Docs
             </Link>
-            <Link href="/studio" className="hover:text-zinc-200">
-              Sandbox
+            <Link href="/about" className="hover:text-zinc-200">
+              About
+            </Link>
+            <Link href="/privacy" className="hover:text-zinc-200">
+              Privacy
+            </Link>
+            <Link href="/contact" className="hover:text-zinc-200">
+              Contact
+            </Link>
+            <Link href="/openapi.json" className="font-mono hover:text-zinc-200">
+              openapi.json
             </Link>
             <Link href="/llms.txt" className="font-mono hover:text-zinc-200">
               llms.txt
             </Link>
+            <a
+              href="https://github.com/yordanos-habtamu/Threejs-Task"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-zinc-200"
+            >
+              GitHub
+            </a>
           </div>
         </footer>
       </section>
